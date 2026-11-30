@@ -153,11 +153,275 @@ internal static class DepthLadder
     public static double Hundreds(double shares) => Math.Max(1, Math.Floor(shares / SharesPerUnit));
 }
 
+/// <summary>Size pulled from a level without trading there: which side, its price, how many shares, and when.</summary>
+internal readonly record struct LevelMark(bool Ask, double Price, double Shares, long AtMs);
+
+/// <summary>
+/// What each level of the book has done lately (your choice, 2026-11-30, after recording TPST and TWG: of 109 levels
+/// that price got past at the front, 62 mostly vanished rather than trading, and a level's size barely said how long it
+/// would hold). Three things a size alone can't show:
+///
+/// Settled size: the least a level has shown over the last few seconds, 0 until it's been on the book that long, so size
+/// that's just appeared counts for nothing until it stays. Of the recorded levels, 3 of 11 that had sat a second or more
+/// before reaching the front were mostly pulled, against 65 of 106 that had just appeared.
+///
+/// Pulls: a level near the front that loses at least half its size within a second, with at most half of what it lost
+/// traded there. Prints can come a little after the book shows a level gone, so each drop is judged half a second late.
+///
+/// Absorption: a level still there after shares of at least half its size traded at its price in the last 5 seconds:
+/// someone taking the other side and holding, or refilling.
+///
+/// Prints are the chart's tape, part of the market's volume, so they're multiplied by the tape's scale (TradingPace).
+/// Times are milliseconds on any one clock. Nothing here needs Quantower. Locks for itself.
+/// </summary>
+internal sealed class LevelWatch(long settleMs)
+{
+    public const long GraceMs = 500;
+    public const long DropWindowMs = 1_000;
+    public const long MarkMs = 3_000;
+    public const long AbsorbMs = 5_000;
+    public const int NearLevels = 5;
+    public const double PulledShare = 0.5;
+    public const double AbsorbedShare = 0.5;
+    private const long KeepMs = 10_000;
+
+    private readonly object gate = new();
+    private readonly Dictionary<(bool Ask, double Price), Level> levels = new();
+    private readonly Dictionary<double, Queue<(long Ms, double Shares)>> prints = new();
+    private readonly List<LevelMark> pulls = new();
+
+    public long SettleMs => settleMs;
+
+    private sealed class Level
+    {
+        public long SinceMs;
+        public bool Present;
+        public long LastPullMs = long.MinValue;
+
+        // Each book's shares here, 0 once gone, and how far from the front: the first is the state before the rest.
+        public readonly List<(long Ms, double Shares, int Rank)> History = new();
+    }
+
+    public static double Key(double price) => Math.Round(price, 6);
+
+    public void Clear()
+    {
+        lock (this.gate)
+        {
+            this.levels.Clear();
+            this.prints.Clear();
+            this.pulls.Clear();
+        }
+    }
+
+    /// <summary>A print on the tape, at the time it's seen.</summary>
+    public void Print(long nowMs, double price, double shares)
+    {
+        if (!(shares > 0) || !(price > 0))
+            return;
+
+        lock (this.gate)
+        {
+            double key = Key(price);
+            if (!this.prints.TryGetValue(key, out var queue))
+                this.prints[key] = queue = new Queue<(long, double)>();
+            queue.Enqueue((nowMs, shares));
+        }
+    }
+
+    /// <summary>
+    /// A book, best price first on each side (DepthLadder.ByPrice), and the drops it settles.
+    /// </summary>
+    /// <param name="scale">The tape's shares times this are the market's (TradingPace).</param>
+    /// <param name="leastPulled">The fewest shares a pull is marked for.</param>
+    public void Book(long nowMs, IReadOnlyList<DepthLadder.Row> bids, IReadOnlyList<DepthLadder.Row> asks, double scale, double leastPulled)
+    {
+        lock (this.gate)
+        {
+            var seen = new HashSet<(bool, double)>();
+            foreach (var (rows, ask) in new[] { (asks, true), (bids, false) })
+            {
+                for (int i = 0; i < rows.Count; i++)
+                {
+                    var key = (ask, Key(rows[i].Price));
+                    seen.Add(key);
+                    if (!this.levels.TryGetValue(key, out var level))
+                        this.levels[key] = level = new Level();
+                    if (!level.Present)
+                    {
+                        level.Present = true;
+                        level.SinceMs = nowMs;
+                    }
+
+                    level.History.Add((nowMs, rows[i].Shares, i));
+                }
+            }
+
+            foreach (var (key, level) in this.levels)
+            {
+                if (level.Present && !seen.Contains(key))
+                {
+                    level.Present = false;
+                    level.History.Add((nowMs, 0, int.MaxValue));
+                }
+            }
+
+            this.Judge(nowMs, scale, leastPulled);
+            this.Prune(nowMs);
+        }
+    }
+
+    /// <summary>
+    /// The size a level has kept: the least it's shown over the last settleMs, 0 until it's been on the book that long.
+    /// All of what it shows when settleMs is 0.
+    /// </summary>
+    public double Settled(bool ask, double price, double shown, long nowMs)
+    {
+        if (settleMs <= 0)
+            return shown;
+
+        lock (this.gate)
+        {
+            if (!this.levels.TryGetValue((ask, Key(price)), out var level) || !level.Present || nowMs - level.SinceMs < settleMs)
+                return 0;
+
+            double least = shown;
+            long from = nowMs - settleMs;
+            var history = level.History;
+            for (int i = history.Count - 1; i >= 0; i--)
+            {
+                least = Math.Min(least, history[i].Shares);
+                if (history[i].Ms <= from)
+                    break;
+            }
+
+            return least;
+        }
+    }
+
+    /// <summary>Whether a level still showing has had at least half its size, and leastShares, trade at its price in the last 5 seconds.</summary>
+    public bool Absorbing(bool ask, double price, double shown, long nowMs, double scale, double leastShares)
+    {
+        if (!(shown > 0))
+            return false;
+
+        lock (this.gate)
+        {
+            if (!this.levels.TryGetValue((ask, Key(price)), out var level) || !level.Present
+                || !this.prints.TryGetValue(Key(price), out var queue))
+                return false;
+
+            // Only what traded while it was on the book.
+            long from = Math.Max(nowMs - AbsorbMs, level.SinceMs);
+            double traded = 0;
+            foreach (var (ms, shares) in queue)
+            {
+                if (ms >= from && ms <= nowMs)
+                    traded += shares;
+            }
+
+            traded *= scale > 0 ? scale : 1;
+            return traded >= AbsorbedShare * shown && traded >= leastShares;
+        }
+    }
+
+    /// <summary>The pulls marked in the last 3 seconds.</summary>
+    public List<LevelMark> Pulls(long nowMs)
+    {
+        lock (this.gate)
+            return this.pulls.Where(p => nowMs - p.AtMs < MarkMs).ToList();
+    }
+
+    /// <summary>In the gate: each drop as of half a second ago, against what's traded at its price since its peak.</summary>
+    private void Judge(long nowMs, double scale, double leastPulled)
+    {
+        long at = nowMs - GraceMs;
+        foreach (var ((ask, price), level) in this.levels)
+        {
+            var history = level.History;
+            int last = -1;
+            for (int i = history.Count - 1; i >= 0; i--)
+            {
+                if (history[i].Ms <= at)
+                {
+                    last = i;
+                    break;
+                }
+            }
+
+            if (last < 0)
+                continue;
+
+            double after = history[last].Shares;
+            double peak = after;
+            long peakMs = history[last].Ms;
+            int peakRank = history[last].Rank;
+            for (int i = last; i >= 0; i--)
+            {
+                if (history[i].Shares > peak)
+                    (peak, peakMs, peakRank) = (history[i].Shares, history[i].Ms, history[i].Rank);
+                if (history[i].Ms <= at - DropWindowMs)
+                    break;
+            }
+
+            double drop = peak - after;
+            if (drop <= 0 || peakRank >= NearLevels || peakMs <= level.LastPullMs)
+                continue;
+
+            double traded = 0;
+            if (this.prints.TryGetValue(price, out var queue))
+            {
+                foreach (var (ms, shares) in queue)
+                {
+                    if (ms >= peakMs && ms <= nowMs)
+                        traded += shares;
+                }
+            }
+
+            double pulled = drop - (traded * (scale > 0 ? scale : 1));
+            if (pulled >= PulledShare * peak && pulled >= leastPulled)
+            {
+                this.pulls.Add(new LevelMark(ask, price, pulled, at));
+                level.LastPullMs = at;
+            }
+        }
+    }
+
+    /// <summary>In the gate: history and prints over 10 seconds old, keeping each level's state from then.</summary>
+    private void Prune(long nowMs)
+    {
+        long cutoff = nowMs - KeepMs;
+        foreach (var key in this.levels.Keys.ToList())
+        {
+            var history = this.levels[key].History;
+            int drop = 0;
+            while (drop + 1 < history.Count && history[drop + 1].Ms <= cutoff)
+                drop++;
+            if (drop > 0)
+                history.RemoveRange(0, drop);
+            if (!this.levels[key].Present && history.Count > 0 && history[^1].Ms <= cutoff)
+                this.levels.Remove(key);
+        }
+
+        foreach (var key in this.prints.Keys.ToList())
+        {
+            var queue = this.prints[key];
+            while (queue.Count > 0 && queue.Peek().Ms <= cutoff)
+                queue.Dequeue();
+            if (queue.Count == 0)
+                this.prints.Remove(key);
+        }
+
+        this.pulls.RemoveAll(p => nowMs - p.AtMs >= MarkMs);
+    }
+}
+
 /// <param name="PerSecond">The pace: the faster of the two, NaN with neither or nothing traded.</param>
 /// <param name="LongPerSecond">The last 5 whole minutes' average from the bars, NaN without them.</param>
 /// <param name="ShortPerSecond">The last minute's from the tape, brought up to the market's, NaN without it.</param>
 /// <param name="Scale">What the tape's shares were multiplied by: the market's volume over the tape's, or 1.</param>
-internal readonly record struct PaceRead(double PerSecond, double LongPerSecond, double ShortPerSecond, double Scale);
+/// <param name="BusyPerSecond">The stock's busy pace today, NaN with under BusyFewest traded minutes.</param>
+internal readonly record struct PaceRead(double PerSecond, double LongPerSecond, double ShortPerSecond, double Scale, double BusyPerSecond = double.NaN);
 
 /// <summary>
 /// How fast the stock is trading in shares a second, for the depth ladder's time to clear (your choice, 2026-11-30): the
@@ -166,7 +430,13 @@ internal readonly record struct PaceRead(double PerSecond, double LongPerSecond,
 /// read when the chart first paints, so there's no wait for the tape. The last minute comes from the chart's prints
 /// (RollingVolume), which are only part of the market's volume (tastytrade's Nasdaq and off-exchange prints, about 60%,
 /// odd lots and all), so they're brought up to the market's by how the two compare over the same whole minutes, once
-/// there are 3 of those; 1 until then. Times are UTC milliseconds. Nothing here needs Quantower. Locks for itself.
+/// there are 3 of those; 1 until then.
+///
+/// And no slower than the stock's busy pace today (your choice, 2026-11-30, after recording TPST and TWG): the 90th
+/// percentile of today's traded minutes, from the same bars read back to 4:00 ET. A stock waking up is when its levels
+/// get tested, and the pace before that lagged it: TPST went from 615 shares a second to 13,300 in six minutes, so
+/// levels drawn as walls at 615 were nothing once it moved. Times are UTC milliseconds. Nothing here needs Quantower.
+/// Locks for itself.
 /// </summary>
 internal sealed class TradingPace
 {
@@ -176,13 +446,17 @@ internal sealed class TradingPace
     public const long StaleMs = 10 * MinuteMs;
     public const double LeastScale = 0.5;
     public const double MostScale = 5;
-    private const long KeepMs = 20 * MinuteMs;
+    public const int BusyFewest = 15;
+    public const double BusyShare = 0.9;
+    private const long KeepMs = 16 * 60 * MinuteMs;
+    private const long TapeKeepMs = 20 * MinuteMs;
 
     private readonly object gate = new();
     private readonly SortedDictionary<long, double> bars = new();
     private readonly SortedDictionary<long, double> tape = new();
     private long barsToMs = long.MinValue;
     private long tapeFromMs = long.MaxValue;
+    private double busyPerSecond = double.NaN;
 
     public static long MinuteOf(long ms) => (long)Math.Floor((double)ms / MinuteMs) * MinuteMs;
 
@@ -194,6 +468,7 @@ internal sealed class TradingPace
             this.bars.Clear();
             this.tape.Clear();
             this.barsToMs = long.MinValue;
+            this.busyPerSecond = double.NaN;
             this.tapeFromMs = MinuteOf(nowMs) + (nowMs % MinuteMs == 0 ? 0 : MinuteMs);
         }
     }
@@ -208,7 +483,7 @@ internal sealed class TradingPace
         {
             long minute = MinuteOf(printMs);
             this.tape[minute] = this.tape.GetValueOrDefault(minute) + shares;
-            Prune(this.tape, minute - KeepMs);
+            Prune(this.tape, minute - TapeKeepMs);
         }
     }
 
@@ -230,6 +505,12 @@ internal sealed class TradingPace
 
             this.barsToMs = Math.Max(this.barsToMs, toMs);
             Prune(this.bars, this.barsToMs - KeepMs);
+
+            // The busy pace: the 90th percentile of the traded minutes kept (today's, from the first read), by nearest rank.
+            var traded = this.bars.Values.Where(v => v > 0).OrderBy(v => v).ToArray();
+            this.busyPerSecond = traded.Length >= BusyFewest
+                ? traded[Math.Clamp((int)Math.Ceiling((BusyShare * traded.Length) - 1e-9) - 1, 0, traded.Length - 1)] / (MinuteMs / 1000.0)
+                : double.NaN;
         }
     }
 
@@ -254,8 +535,15 @@ internal sealed class TradingPace
 
             double scale = this.ScaleLocked();
             double shortRate = tapeLastMinute >= 0 ? tapeLastMinute * scale / 60 : double.NaN;
-            double rate = double.IsNaN(longRate) ? shortRate : double.IsNaN(shortRate) ? longRate : Math.Max(longRate, shortRate);
-            return new PaceRead(rate > 0 ? rate : double.NaN, longRate, shortRate, scale);
+            double busy = double.IsNaN(longRate) ? double.NaN : this.busyPerSecond;
+            double rate = double.NaN;
+            foreach (double r in new[] { longRate, shortRate, busy })
+            {
+                if (!double.IsNaN(r))
+                    rate = double.IsNaN(rate) ? r : Math.Max(rate, r);
+            }
+
+            return new PaceRead(rate > 0 ? rate : double.NaN, longRate, shortRate, scale, busy);
         }
     }
 

@@ -14,8 +14,12 @@ namespace ScalpFeedIndicators;
 /// <param name="FaintSeconds">With TimeToClear, a level this many seconds of trading or less is faintest.</param>
 /// <param name="FullSeconds">With TimeToClear, a level this many seconds of trading or more is full colour.</param>
 /// <param name="LeastSize">With Sizes, a row's size is written only from this many hundreds.</param>
+/// <param name="SettleSeconds">A level's size counts in full once it's kept it this long (LevelWatch); 0 counts it at once.</param>
+/// <param name="Pulls">Mark size pulled from a level without trading there.</param>
+/// <param name="Absorbing">Mark a level that's had at least half its size trade there and is still there.</param>
 internal sealed record DepthLadderLook(int Width, int Scale, (double Below, double Shares)[] Tiers, double VolumeMultiple, double FloatShare,
-    double FaintSeconds, double FullSeconds, Color Bid, Color Ask, bool Sizes, double LeastSize);
+    double FaintSeconds, double FullSeconds, Color Bid, Color Ask, bool Sizes, double LeastSize,
+    double SettleSeconds, bool Pulls, Color Pulled, bool Absorbing, Color Absorbed);
 
 /// <summary>The depth ladder's colour scales, as Key Moving Averages' setting stores them.</summary>
 internal static class DepthLadderScale
@@ -41,6 +45,13 @@ internal static class DepthLadderScale
 /// share of the last minute's traded shares (from the chart's prints, Symbol.NewLast), and the largest size on either
 /// side. Rows are the same ones the panel gets from the plugin, its venue rows added up by price, without the Res and
 /// LULD marker rows.
+///
+/// What a size can't show, from what each level has done lately (LevelWatch; your choice, 2026-11-30, after recording
+/// TPST and TWG showed most levels that gave way at the front were pulled, not traded): a bar is solid only for the size
+/// its level has kept for 2 seconds, with an outline out to all it shows, so size that's just appeared reads as hollow;
+/// size pulled without trading leaves a dashed amber outline with what was pulled, for 3 seconds; and a level that's had
+/// at least half its size trade there and is still there gets a bright edge. The pace also counts the stock's busy pace
+/// today (TradingPace), so a level isn't drawn as a wall while the stock is quiet.
 ///
 /// The bars are read off Quantower's thread while the ladder's showing, at first and then 10 seconds after each minute,
 /// and after the first read only while the chart's stock is the one charted last, as the VPOC does (VpocSource): reading
@@ -75,12 +86,18 @@ internal sealed class DepthLadderView(Indicator owner)
     private int readingBars;
     private int barsReads;
     private int generation;
+    private LevelWatch watch = new(0);
+    private long countedPullMs = long.MinValue;
+    private int pullsCounted;
+    private double largestPull;
+    private long countFromMs = Environment.TickCount64;
 
     public void Start(Symbol chartSymbol, DepthLadderLook settings)
     {
         this.Stop();
         this.look = settings;
         this.symbol = chartSymbol;
+        this.watch = new LevelWatch(settings == null ? 0 : (long)(settings.SettleSeconds * 1000));
         Interlocked.Increment(ref this.generation);
         this.pace.Start(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
         Interlocked.Exchange(ref this.nextBarsMs, 0);
@@ -122,6 +139,7 @@ internal sealed class DepthLadderView(Indicator owner)
         {
             this.minute.Add(Environment.TickCount64, last.Size);
             this.pace.AddPrint(RangeBars.Ms(last.Time), last.Size);
+            this.watch.Print(Environment.TickCount64, last.Price, last.Size);
             this.dirty = true;
         }
     }
@@ -149,8 +167,10 @@ internal sealed class DepthLadderView(Indicator owner)
             try
             {
                 // Whole minutes, the last one's bar taken to be all in a few seconds after it.
+                // The first read goes back to 4:00 ET, for today's busy pace; the rest only the last few minutes.
                 long to = TradingPace.MinuteOf(now - BarsSettledMs);
-                long from = to - ((TradingPace.LongMinutes + 1) * TradingPace.MinuteMs);
+                long recent = to - ((TradingPace.LongMinutes + 1) * TradingPace.MinuteMs);
+                long from = this.barsReads == 0 ? Math.Min(recent, EtSessions.DayStart(now, 0)) : recent;
                 using var history = stock.GetHistory(Period.MIN1, stock.HistoryType, DateTimeOffset.FromUnixTimeMilliseconds(from).UtcDateTime, DateTimeOffset.FromUnixTimeMilliseconds(now).UtcDateTime);
                 var bars = RangeBars.Read(history, from, to).Bars;
                 if (Volatile.Read(ref this.generation) == started)
@@ -252,6 +272,14 @@ internal sealed class DepthLadderView(Indicator owner)
                 ? shares => DepthLadder.LogStrength(shares, faintAt, fullAt)
                 : shares => DepthLadder.Strength(shares, fullAt);
 
+            // What each level has done lately: settled size, pulls, absorption. A pull or absorption worth marking is at
+            // least a second of trading, or a tenth of full colour on the scales without a pace.
+            long tick = Environment.TickCount64;
+            double scale = timed && pace.Scale > 0 ? pace.Scale : 1;
+            double least = timed ? faintAt : fullAt / 10;
+            this.watch.Book(tick, bids, asks, scale, least);
+            var marks = new Marks(this.watch, tick, scale, least);
+
             var converter = window.CoordinatesConverter;
             Rectangle area = window.ClientRectangle;
             var state = graphics.Save();
@@ -263,8 +291,10 @@ internal sealed class DepthLadderView(Indicator owner)
                 double middle = DepthLadder.TierPrice(bids, asks);
                 float step = (float)Math.Abs(converter.GetChartY(middle) - converter.GetChartY(middle + DepthLadder.Step(middle)));
                 float height = Math.Clamp(float.IsFinite(step) ? step - 1 : MinRowHeight, MinRowHeight, MaxRowHeight);
-                this.DrawSide(graphics, converter, area, bids, strength, settings.Bid, settings, height, asks: false);
-                this.DrawSide(graphics, converter, area, asks, strength, settings.Ask, settings, height, asks: true);
+                this.DrawSide(graphics, converter, area, bids, strength, marks, settings.Bid, settings, height, asks: false);
+                this.DrawSide(graphics, converter, area, asks, strength, marks, settings.Ask, settings, height, asks: true);
+                if (settings.Pulls)
+                    this.DrawPulls(graphics, converter, area, strength, settings, height, tick);
                 this.shown = true;
             }
             finally
@@ -289,8 +319,10 @@ internal sealed class DepthLadderView(Indicator owner)
                 DepthLadderScale.Tiers => $"the price tier for {DepthLadder.TierPrice(bids, asks)}",
                 _ => "the largest on either side",
             };
-            this.LogOnce($"{stock.Name} {settings.Scale} {minuteShares > 0} {byFloat > 0} {timed} {double.IsNaN(pace.LongPerSecond)} {pace.Scale != 1}",
-                () => $"Depth ladder {stock.Name}: {bids.Count} bid and {asks.Count} ask prices, full colour at {fullAt:#,0} shares ({why})");
+            this.LogOnce($"{stock.Name} {settings.Scale} {minuteShares > 0} {byFloat > 0} {timed} {double.IsNaN(pace.LongPerSecond)} {pace.Scale != 1} {double.IsNaN(pace.BusyPerSecond)}",
+                () => $"Depth ladder {stock.Name}: {bids.Count} bid and {asks.Count} ask prices, full colour at {fullAt:#,0} shares ({why})"
+                    + (double.IsNaN(pace.BusyPerSecond) ? "" : $"; today's busy pace {pace.BusyPerSecond * 60:#,0}/min"));
+            this.CountPulls(stock.Name, tick, marks.Pulls);
         }
         catch (Exception ex)
         {
@@ -304,8 +336,23 @@ internal sealed class DepthLadderView(Indicator owner)
     /// at the price) and a bid's hanging from it (its top edge at the price), your choice, 2026-11-30, so the two sides
     /// meet at the spread rather than overlapping it.
     /// </summary>
+    /// <summary>What the level watch says, as of one paint.</summary>
+    private sealed class Marks(LevelWatch watch, long tick, double scale, double least)
+    {
+        public readonly List<LevelMark> Pulls = watch.Pulls(tick);
+
+        public double Settled(bool ask, DepthLadder.Row row) => watch.Settled(ask, row.Price, row.Shares, tick);
+
+        public bool Absorbing(bool ask, DepthLadder.Row row) => watch.Absorbing(ask, row.Price, row.Shares, tick, scale, least);
+    }
+
+    /// <summary>
+    /// Each row's bar: solid for the size it's kept a few seconds (LevelWatch.Settled), with an outline out to all it
+    /// shows, so size that's just appeared reads as hollow until it stays; and a bright edge when it's absorbing.
+    /// </summary>
     /// <param name="strengthOf">How strongly a row of so many shares is coloured, 0 to 1.</param>
-    private void DrawSide(Graphics graphics, IChartWindowCoordinatesConverter converter, Rectangle area, List<DepthLadder.Row> rows, Func<double, double> strengthOf, Color colour, DepthLadderLook settings, float height, bool asks)
+    private void DrawSide(Graphics graphics, IChartWindowCoordinatesConverter converter, Rectangle area, List<DepthLadder.Row> rows, Func<double, double> strengthOf, Marks marks,
+        Color colour, DepthLadderLook settings, float height, bool asks)
     {
         if (rows.Count == 0)
             return;
@@ -315,17 +362,27 @@ internal sealed class DepthLadderView(Indicator owner)
         var ys = rows.Select(r => (float)converter.GetChartY(r.Price) + shift).ToArray();
         float right = area.Right - 1;
         using var text = new SolidBrush(Color.FromArgb(230, 235, 235, 235));
+        using var outline = new Pen(Color.FromArgb(170, colour), 1);
+        using var absorbed = new Pen(settings.Absorbed, 2);
         for (int i = 0; i < rows.Count; i++)
         {
             float y = ys[i];
             if (y < area.Top - MaxRowHeight || y > area.Bottom + MaxRowHeight)
                 continue;
 
-            double strength = strengthOf(rows[i].Shares);
+            double shownStrength = strengthOf(rows[i].Shares);
+            double strength = strengthOf(marks.Settled(asks, rows[i]));
             float width = (float)Math.Max(3, settings.Width * strength);
+            float shownWidth = (float)Math.Max(3, settings.Width * shownStrength);
+            float top = y - (height / 2);
+            if (shownWidth > width + 1)
+                graphics.DrawRectangle(outline, right - shownWidth, top, shownWidth - 1, Math.Max(1, height - 1));
+
             int alpha = (int)Math.Round(60 + (195 * strength));
             using (var fill = new SolidBrush(Color.FromArgb(alpha, colour)))
-                graphics.FillRectangle(fill, right - width, y - (height / 2), width, height);
+                graphics.FillRectangle(fill, right - width, top, width, height);
+            if (settings.Absorbing && marks.Absorbing(asks, rows[i]))
+                graphics.DrawRectangle(absorbed, right - shownWidth, top, shownWidth - 1, Math.Max(1, height - 1));
         }
 
         // The sizes, whatever the bars' height: from the best price out, each with room from the last so none overlap
@@ -342,6 +399,60 @@ internal sealed class DepthLadderView(Indicator owner)
             float x = right - measured.Width - 2, top = ys[i] - (measured.Height / 2);
             graphics.DrawString(size, this.font, text, x, top);
         }
+    }
+
+    /// <summary>
+    /// Size pulled without trading: a dashed outline as long as the size was, where it was, with what was pulled in
+    /// hundreds, fading out over 3 seconds.
+    /// </summary>
+    private void DrawPulls(Graphics graphics, IChartWindowCoordinatesConverter converter, Rectangle area, Func<double, double> strengthOf, DepthLadderLook settings, float height, long tick)
+    {
+        float right = area.Right - 1;
+        foreach (var pull in this.watch.Pulls(tick))
+        {
+            double fade = 1 - Math.Clamp((double)(tick - pull.AtMs) / LevelWatch.MarkMs, 0, 1);
+            int alpha = (int)Math.Round(255 * fade);
+            if (alpha <= 0)
+                continue;
+
+            float y = (float)converter.GetChartY(pull.Price) + (pull.Ask ? -height / 2 : height / 2);
+            if (y < area.Top - MaxRowHeight || y > area.Bottom + MaxRowHeight)
+                continue;
+
+            float width = (float)Math.Max(3, settings.Width * strengthOf(pull.Shares));
+            using var pen = new Pen(Color.FromArgb(alpha, settings.Pulled), 1.5f) { DashStyle = DashStyle.Dash };
+            graphics.DrawRectangle(pen, right - width, y - (height / 2), width - 1, Math.Max(1, height - 1));
+            if (!settings.Sizes)
+                continue;
+
+            string pulled = "-" + DepthLadder.Hundreds(pull.Shares).ToString("#,0");
+            using var brush = new SolidBrush(Color.FromArgb(alpha, settings.Pulled));
+            var measured = graphics.MeasureString(pulled, this.font);
+            graphics.DrawString(pulled, this.font, brush, right - width - measured.Width - 2, y - (measured.Height / 2));
+        }
+    }
+
+    /// <summary>For the log: the pulls marked, a line a minute while there are any.</summary>
+    private void CountPulls(string stock, long tick, List<LevelMark> pulls)
+    {
+        foreach (var pull in pulls)
+        {
+            if (pull.AtMs <= this.countedPullMs)
+                continue;
+            this.pullsCounted++;
+            this.largestPull = Math.Max(this.largestPull, pull.Shares);
+        }
+
+        if (pulls.Count > 0)
+            this.countedPullMs = Math.Max(this.countedPullMs, pulls.Max(p => p.AtMs));
+        if (tick - this.countFromMs < 60_000)
+            return;
+
+        if (this.pullsCounted > 0)
+            Core.Instance.Loggers.Log($"Depth ladder {stock}: {this.pullsCounted} pulls marked in the last {(tick - this.countFromMs) / 1000} s, the largest {this.largestPull:#,0} shares", LoggingLevel.System);
+        this.countFromMs = tick;
+        this.pullsCounted = 0;
+        this.largestPull = 0;
     }
 
     private void LogOnce(string key, Func<string> message)

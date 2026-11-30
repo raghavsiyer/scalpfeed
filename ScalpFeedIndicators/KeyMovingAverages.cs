@@ -288,23 +288,41 @@ public sealed class KeyMovingAverages : Indicator
     [InputParameter("Depth ladder sizes shown from (hundreds)", 144, 1, 1_000_000, 1, 0)]
     public int DepthLadderLeastSize = 10;
 
+    // Persistence and pulls (your choice, 2026-11-30, after recording TPST and TWG: most levels that gave way at the front
+    // were pulled, not traded). A level's bar is solid only for the size it's kept this long, hollow beyond; size pulled
+    // without trading is marked; a level trading and holding gets a bright edge.
+    [InputParameter("Depth ladder: size counts once it has stayed (seconds)", 145, 0, 30, 0.5, 1)]
+    public double DepthLadderSettleSeconds = 2;
+
+    [InputParameter("Depth ladder: mark size pulled without trading", 146)]
+    public bool DepthLadderPulls = true;
+
+    [InputParameter("Depth ladder pulled colour", 147)]
+    public Color DepthLadderPulled = Color.FromArgb(255, 193, 7);
+
+    [InputParameter("Depth ladder: mark levels trading and holding", 148)]
+    public bool DepthLadderAbsorbing = true;
+
+    [InputParameter("Depth ladder trading and holding colour", 149)]
+    public Color DepthLadderAbsorbed = Color.FromArgb(235, 235, 235);
+
     // The tape on the chart (TapeView, your request, 2026-11-30): a time and sales list and each print as a dot at its
     // price, each with its own switch.
     // On 10-second charts only by default (your choice, 2026-11-30).
-    [InputParameter("Tape shows on", 149, variants: new object[]
+    [InputParameter("Tape shows on", 159, variants: new object[]
     {
         "10-second charts", TapeOnTenSeconds,
         "Every chart", TapeOnEveryChart,
     })]
     public int TapeCharts = TapeOnTenSeconds;
 
-    [InputParameter("Tape: time and sales list", 150)]
+    [InputParameter("Tape: time and sales list", 160)]
     public bool ShowTapeList = true;
 
-    [InputParameter("Tape list rows", 151, 1, 60, 1, 0)]
+    [InputParameter("Tape list rows", 161, 1, 60, 1, 0)]
     public int TapeRows = 15;
 
-    [InputParameter("Tape list corner", 152, variants: new object[]
+    [InputParameter("Tape list corner", 162, variants: new object[]
     {
         "Bottom left", ScalpFeedIndicators.TapeCorner.BottomLeft,
         "Top left", ScalpFeedIndicators.TapeCorner.TopLeft,
@@ -313,44 +331,44 @@ public sealed class KeyMovingAverages : Indicator
     })]
     public int TapeListCorner = ScalpFeedIndicators.TapeCorner.BottomLeft;
 
-    [InputParameter("Tape: prints as dots at their price", 153)]
+    [InputParameter("Tape: prints as dots at their price", 163)]
     public bool ShowTapeDots = true;
 
-    [InputParameter("Tape dots fade over (seconds)", 154, 1, 60, 0.5, 1)]
+    [InputParameter("Tape dots fade over (seconds)", 164, 1, 60, 0.5, 1)]
     public double TapeFadeSeconds = 5;
 
-    [InputParameter("Tape dots trail width (pixels)", 155, 0, 600, 5, 0)]
+    [InputParameter("Tape dots trail width (pixels)", 165, 0, 600, 5, 0)]
     public int TapeTrailWidth = 80;
 
     // 5% of the chart's width in from the right edge (your choice, 2026-11-30, after left of the depth ladder and then
     // the very edge the same day).
-    [InputParameter("Tape dots end from the right edge (% of the chart's width)", 160, 0, 90, 1, 0)]
+    [InputParameter("Tape dots end from the right edge (% of the chart's width)", 170, 0, 90, 1, 0)]
     public double TapeDotsGapPercent = 5;
 
     // 10% of the minute's volume (your choice, 2026-11-30, back from 5% the same day). A new name each time, so a
     // workspace that saved an earlier default doesn't keep it.
-    [InputParameter("Tape big print at (share of the last minute's volume)", 156, 0.01, 5, 0.01, 2)]
+    [InputParameter("Tape big print at (share of the last minute's volume)", 166, 0.01, 5, 0.01, 2)]
     public double TapeBigShare = 0.1;
 
     // A big print by how unusual it is for the stock (your choice, 2026-11-30): its top 1% of round-lot prints in the
     // last 30 minutes. The minute's-volume rule above is still there to pick, and stands in until there are 50 prints.
-    [InputParameter("Tape big print by", 161, variants: new object[]
+    [InputParameter("Tape big print by", 171, variants: new object[]
     {
         "The stock's biggest prints (last 30 min)", ScalpFeedIndicators.TapeBig.Stock,
         "Share of the last minute's volume", ScalpFeedIndicators.TapeBig.MinuteVolume,
     })]
     public int TapeBigBy = ScalpFeedIndicators.TapeBig.Stock;
 
-    [InputParameter("Tape big print: the stock's top (% of its prints)", 162, 0.1, 50, 0.1, 1)]
+    [InputParameter("Tape big print: the stock's top (% of its prints)", 172, 0.1, 50, 0.1, 1)]
     public double TapeBigTopPercent = 1;
 
-    [InputParameter("Tape buy colour (at or above the ask)", 157)]
+    [InputParameter("Tape buy colour (at or above the ask)", 167)]
     public Color TapeBuy = Color.FromArgb(46, 204, 113);
 
-    [InputParameter("Tape sell colour (at or below the bid)", 158)]
+    [InputParameter("Tape sell colour (at or below the bid)", 168)]
     public Color TapeSell = Color.FromArgb(231, 76, 60);
 
-    [InputParameter("Tape colour between the bid and ask", 159)]
+    [InputParameter("Tape colour between the bid and ask", 169)]
     public Color TapeBetween = Color.FromArgb(150, 150, 150);
 
     private const int TapeOnTenSeconds = 0;
@@ -554,7 +572,12 @@ public sealed class KeyMovingAverages : Indicator
                 this.DepthLadderBid,
                 this.DepthLadderAsk,
                 this.DepthLadderSizes,
-                Math.Max(1, this.DepthLadderLeastSize)));
+                Math.Max(1, this.DepthLadderLeastSize),
+                Math.Clamp(this.DepthLadderSettleSeconds, 0, 30),
+                this.DepthLadderPulls,
+                this.DepthLadderPulled,
+                this.DepthLadderAbsorbing,
+                this.DepthLadderAbsorbed));
             shown.Add("depth ladder");
         }
 

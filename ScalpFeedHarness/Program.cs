@@ -2198,6 +2198,84 @@ void RunDepthLadder()
     pace.Start(M(20));
     Check(double.IsNaN(pace.Read(M(20), double.NaN).PerSecond) && pace.Read(M(20), double.NaN).Scale == 1, "started over for another stock: the last one's bars and tape forgotten");
 
+    // Today's busy pace (your choice, 2026-11-30): the 90th percentile of today's traded minutes, once there are 15.
+    var woke = new TradingPace();
+    woke.Start(M(0.5));
+    var day = Enumerable.Range(1, 20).Select(i => (M(-i), i <= 5 ? 6_000.0 : 60_000.0)).ToList();
+    woke.SetBars(day, M(-20), M(0));
+    var w1 = woke.Read(M(0.5), 600);
+    Check(w1.BusyPerSecond == 1_000 && Near(w1.LongPerSecond, 100) && Near(w1.ShortPerSecond, 10) && w1.PerSecond == 1_000,
+        $"a stock that traded 60,000 a minute for 15 minutes and 6,000 for the last 5: measured at its busy 1,000 a second, not the quiet 100 ({w1.BusyPerSecond}, {w1.PerSecond})");
+    var fewer = new TradingPace();
+    fewer.Start(M(0.5));
+    fewer.SetBars(day.Take(14), M(-20), M(0));
+    Check(double.IsNaN(fewer.Read(M(0.5), 600).BusyPerSecond), "under 15 traded minutes: no busy pace yet");
+    Check(double.IsNaN(woke.Read(M(0) + TradingPace.StaleMs + 1, 600).BusyPerSecond), "bars gone stale: no busy pace either, the tape alone");
+
+    // Settled size (your choice, 2026-11-30): the least a level has shown over the last 2 seconds, 0 until it's been there that long.
+    var settle = new LevelWatch(2_000);
+    settle.Book(0, [new(1.00, 5_000)], [new(1.01, 2_000)], 1, 500);
+    Check(settle.Settled(false, 1.00, 5_000, 1_000) == 0, "a level on the book 1 s of 2: nothing settled yet");
+    settle.Book(2_000, [new(1.00, 5_000)], [new(1.01, 2_000)], 1, 500);
+    Check(settle.Settled(false, 1.00, 5_000, 2_000) == 5_000, "2 s at 5,000: all 5,000 settled");
+    settle.Book(2_500, [new(1.00, 13_100)], [new(1.01, 2_000)], 1, 500);
+    Check(settle.Settled(false, 1.00, 13_100, 2_500) == 5_000, "jumps to 13,100: only the 5,000 it kept counts, the rest hollow");
+    settle.Book(4_600, [new(1.00, 13_100)], [new(1.01, 2_000)], 1, 500);
+    Check(settle.Settled(false, 1.00, 13_100, 4_600) == 13_100, "13,100 kept 2 s: all of it counts");
+    Check(new LevelWatch(0).Settled(true, 1.01, 2_000, 0) == 2_000, "with no settling time, all of it counts at once");
+
+    // Pulls: TWG's ask at 1.56 on 2026-11-30, 6,000 then 13,100, gone with about a quarter of it traded.
+    var pulls = new LevelWatch(2_000);
+    DepthLadder.Row[] bid155 = [new(1.55, 500)];
+    pulls.Book(0, bid155, [new(1.56, 6_000), new(1.57, 1_000)], 2, 500);
+    pulls.Book(200, bid155, [new(1.56, 13_100), new(1.57, 1_000)], 2, 500);
+    pulls.Print(300, 1.56, 1_000);
+    pulls.Book(400, bid155, [new(1.57, 1_000)], 2, 500);
+    pulls.Book(700, bid155, [new(1.57, 1_000)], 2, 500);
+    Check(pulls.Pulls(700).Count == 0, "judged half a second late, for prints that come after the book");
+    pulls.Book(950, bid155, [new(1.57, 1_000)], 2, 500);
+    var marked = pulls.Pulls(1_000);
+    Check(marked.Count == 1 && marked[0].Ask && marked[0].Price == 1.56 && marked[0].Shares == 11_100,
+        $"13,100 gone with 1,000 traded on the tape (x2, 2,000 of the market's): 11,100 pulled ({string.Join(", ", marked)})");
+    pulls.Book(1_200, bid155, [new(1.57, 1_000)], 2, 500);
+    Check(pulls.Pulls(1_200).Count == 1 && pulls.Pulls(3_500).Count == 0, "marked once, and gone after 3 s");
+
+    var eaten = new LevelWatch(2_000);
+    eaten.Book(0, [], [new(2.00, 5_000)], 1, 500);
+    eaten.Print(100, 2.00, 2_000);
+    eaten.Book(400, [], [new(2.02, 1_000)], 1, 500);
+    eaten.Print(600, 2.00, 2_600);
+    eaten.Book(1_000, [], [new(2.02, 1_000)], 1, 500);
+    eaten.Book(1_400, [], [new(2.02, 1_000)], 1, 500);
+    Check(eaten.Pulls(1_400).Count == 0, "5,000 gone with 4,600 traded there, some of it printed after the book showed it gone: eaten, not pulled");
+
+    var far = new LevelWatch(2_000);
+    DepthLadder.Row[] six = [new(3.00, 100), new(3.01, 100), new(3.02, 100), new(3.03, 100), new(3.04, 100), new(3.05, 50_000)];
+    far.Book(0, [], six, 1, 500);
+    far.Book(300, [], six[..5], 1, 500);
+    far.Book(1_000, [], six[..5], 1, 500);
+    Check(far.Pulls(1_000).Count == 0, "a level 6 prices from the front going isn't marked: it may just have dropped off the book's list");
+    var small = new LevelWatch(2_000);
+    small.Book(0, [], [new(3.00, 800)], 1, 1_000);
+    small.Book(300, [], [new(3.01, 100)], 1, 1_000);
+    small.Book(1_000, [], [new(3.01, 100)], 1, 1_000);
+    Check(small.Pulls(1_000).Count == 0, "800 pulled where under a second of trading (1,000) isn't worth marking");
+
+    // Absorption: half a level's size or more traded at its price in the last 5 s, and it's still there.
+    var holds = new LevelWatch(2_000);
+    holds.Print(0, 3.00, 5_000);
+    holds.Book(100, [new(3.00, 4_000)], [], 1, 1_000);
+    Check(!holds.Absorbing(false, 3.00, 4_000, 200, 1, 100), "prints before the level was there don't count");
+    holds.Print(1_000, 3.00, 1_000);
+    holds.Print(2_000, 3.00, 1_500);
+    holds.Book(2_500, [new(3.00, 3_800)], [], 1, 1_000);
+    Check(holds.Absorbing(false, 3.00, 3_800, 2_500, 1, 1_000), "2,500 traded into a 3,800 bid that's still there: absorbing");
+    Check(!holds.Absorbing(false, 3.00, 3_800, 2_500, 1, 3_000), "unless that's under the least worth marking");
+    holds.Book(8_000, [new(3.00, 3_800)], [], 1, 1_000);
+    Check(!holds.Absorbing(false, 3.00, 3_800, 8_000, 1, 1_000), "nothing traded there in the last 5 s: not absorbing");
+    holds.Book(8_200, [], [], 1, 1_000);
+    Check(!holds.Absorbing(false, 3.00, 3_800, 8_200, 1, 0), "gone from the book: not absorbing");
+
     var minute = new RollingVolume();
     long Ms(double s) => 2_000_000 + (long)(s * 1000);
     Check(double.IsNaN(minute.PerMinute(Ms(0))), "not started: nothing");
