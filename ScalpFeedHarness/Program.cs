@@ -489,6 +489,17 @@ void RunDayChange()
     Check(Change(Et(17, 4, 0), 6.00, 4.72, double.NaN) == 27, "from 4:00 premarket it's from the previous close again");
     Check(Change(Et(21, 11, 0), 5.00, 4.50, 4.00) == 25 && Change(Et(22, 23, 0), 5.00, 4.50, 4.00) == 25, "all weekend it's from Friday's close");
     Check(DayChange.Base(Et(16, 17, 0), 7.08, double.NaN) == 7.08, "after the close with no close known yet, it's still the previous close");
+
+    // How the Watchlist shows change, volume and RVOL (your request, 2026-11-30): cut, not rounded.
+    Check(WatchlistShown.ChangePercent(45.87) == 45 && WatchlistShown.ChangePercent(-3.7) == -3 && WatchlistShown.ChangePercent(0.4) == 0,
+        "change in whole per cent, cut toward zero: 45.87% reads 45%, -3.7% reads -3%");
+    double fifteen = (4.60 / 4.00 - 1) * 100;
+    Check(fifteen < 15 && WatchlistShown.ChangePercent(fifteen) == 15, $"a change that's 15% but a whisker under in doubles ({fifteen:R}) still reads 15%");
+    Check(WatchlistShown.VolumeThousands(21_284_567) == 21_280 && WatchlistShown.VolumeThousands(21_289_999) == 21_280 && WatchlistShown.VolumeThousands(21_290_000) == 21_290
+        && WatchlistShown.VolumeThousands(9_999) == 0 && WatchlistShown.VolumeThousands(700_000) == 700,
+        "volume in thousands to the tens, cut: 21,284,567 and 21,289,999 shares both read 21,280");
+    Check(WatchlistShown.Rvol(3.47) == 3.4 && WatchlistShown.Rvol(3.49999) == 3.4 && WatchlistShown.Rvol(2.3) == 2.3 && WatchlistShown.Rvol(0.99) == 0.9 && WatchlistShown.Rvol(12) == 12,
+        "RVOL to one decimal, cut: 3.47 reads 3.4, 0.99 reads 0.9");
 }
 
 // RVOL's arithmetic, then, for any symbols given, today's figure from tastytrade's daily candles (read-only).

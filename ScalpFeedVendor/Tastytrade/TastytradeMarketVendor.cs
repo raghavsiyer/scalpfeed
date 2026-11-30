@@ -83,11 +83,10 @@ internal sealed class TastytradeMarketVendor : Vendor, IFeedSink
 
     /// <summary>
     /// A Watchlist column takes only numbers, so the Volume column shows the day's shares in thousands (700,000 reads
-    /// 700) and Quote asset volume its dollars in millions ($15.0M reads 15.01) (your choices, 2026-11-19). Volume is
-    /// in thousands rather than millions because Quantower shows it as a whole number, as it does every share count.
+    /// 700; WatchlistShown.VolumeThousands) and Quote asset volume its dollars in millions ($15.0M reads 15.01) (your
+    /// choices, 2026-11-19). Volume is in thousands rather than millions because Quantower shows it as a whole number,
+    /// as it does every share count.
     /// </summary>
-    private const double Thousand = 1e3;
-
     private const double Million = 1e6;
     private System.Threading.Timer flushTimer;
     private System.Threading.Timer housekeepingTimer;
@@ -932,8 +931,9 @@ internal sealed class TastytradeMarketVendor : Vendor, IFeedSink
             bar.Low = state.Low;
         if (!double.IsNaN(state.PrevClose))
             bar.PreviousClose = state.PrevClose;
+        // In thousands, to the tens (your request, 2026-11-30: 21,280), cut rather than rounded (WatchlistShown).
         if (!double.IsNaN(state.DayVolume))
-            bar.Volume = Math.Round(state.DayVolume / Thousand);
+            bar.Volume = WatchlistShown.VolumeThousands(state.DayVolume);
 
         if (!double.IsNaN(state.LastPrice))
         {
@@ -942,12 +942,13 @@ internal sealed class TastytradeMarketVendor : Vendor, IFeedSink
                 bar.LastSize = state.LastSize;
 
             // Measured from the previous close, so premarket moves show up as they happen, and after the close
-            // from the session's own close, as the after-hours gainers list ranks them (DayChange).
+            // from the session's own close, as the after-hours gainers list ranks them (DayChange). The per cent in
+            // whole numbers, cut rather than rounded (your request, 2026-11-30; WatchlistShown).
             double from = DayChange.Base(new DateTime(nowTicks, DateTimeKind.Utc), state.PrevClose, state.DayClose);
             if (from > 0)
             {
                 bar.Change = state.LastPrice - from;
-                bar.ChangePercentage = bar.Change / from * 100;
+                bar.ChangePercentage = WatchlistShown.ChangePercent(bar.Change / from * 100);
             }
         }
 
@@ -958,10 +959,11 @@ internal sealed class TastytradeMarketVendor : Vendor, IFeedSink
         // in Description and Symbol Info.
         var facts = this.floats?.Get(state.Id);
 
+        // RVOL to one decimal, cut rather than rounded (your request, 2026-11-30; WatchlistShown).
         double rvol = RelativeVolumeMath.Ratio(state.DayVolume, this.averages?.Get(state.Streamer) ?? double.NaN);
         if (!double.IsNaN(rvol))
         {
-            bar.PrevSettlementPrice = Math.Round(rvol, 2);
+            bar.PrevSettlementPrice = WatchlistShown.Rvol(rvol);
         }
 
         // Float rotation (your request, 2026-11-29): the day's volume over the float, 1.0 once the whole float has
