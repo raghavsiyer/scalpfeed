@@ -133,6 +133,22 @@ internal static class DepthLadder
         return picked;
     }
 
+    /// <summary>
+    /// Which rows get their size written: only those of at least leastHundreds (your request, 2026-11-30: no numbers
+    /// under 10), then spaced as Labelled, so a small row never takes the room a bigger one beside it needs.
+    /// </summary>
+    public static List<int> LabelledSizes(IReadOnlyList<Row> rows, IReadOnlyList<float> ys, double leastHundreds, float labelHeight, float top, float bottom)
+    {
+        var big = new List<int>();
+        for (int i = 0; i < rows.Count; i++)
+        {
+            if (Hundreds(rows[i].Shares) >= leastHundreds)
+                big.Add(i);
+        }
+
+        return Labelled(big.Select(i => ys[i]).ToList(), labelHeight, top, bottom).Select(j => big[j]).ToList();
+    }
+
     /// <summary>A row's size as the Market Depth panel reads it: whole hundreds, at least 1.</summary>
     public static double Hundreds(double shares) => Math.Max(1, Math.Floor(shares / SharesPerUnit));
 }

@@ -2134,6 +2134,12 @@ void RunDepthLadder()
     Check(labelled.SequenceEqual(new[] { 0, 3, 5 }), $"numbers from the best price out, each 12 px from the last written, none off screen ({string.Join(", ", labelled)})");
     Check(DepthLadder.Labelled([300f, 288f, 276f, 270f], 12, 0, 600).SequenceEqual(new[] { 0, 1, 2 }) && DepthLadder.Labelled([], 12, 0, 600).Count == 0,
         "upward too, as the asks go; the best one always gets its number");
+    DepthLadder.Row[] sized = [new(2.50, 900), new(2.49, 1_000), new(2.48, 5_000), new(2.47, 300), new(2.46, 2_500)];
+    float[] sizedYs = [100f, 103f, 115f, 127f, 140f];
+    var fromTen = DepthLadder.LabelledSizes(sized, sizedYs, 10, 12, 0, 600);
+    Check(fromTen.SequenceEqual(new[] { 1, 2, 4 }),
+        $"no numbers under 10 hundred: 9 and 3 left out, and the 9 at the best price doesn't crowd out the 10 just under it ({string.Join(", ", fromTen)})");
+    Check(DepthLadder.LabelledSizes(sized, sizedYs, 1, 12, 0, 600).SequenceEqual(new[] { 0, 2, 3, 4 }), "from 1: every size, spaced as before");
     Check(DepthLadder.Step(0.0999) == 0.0001 && DepthLadder.Step(0.10) == 0.001 && DepthLadder.Step(0.999) == 0.001 && DepthLadder.Step(1) == 0.01 && DepthLadder.Step(350) == 0.01,
         "every bar is one price step tall, the steps the charts show: $0.0001 under 10 cents, $0.001 to a dollar, a cent from there");
 

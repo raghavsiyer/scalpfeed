@@ -282,6 +282,10 @@ public sealed class KeyMovingAverages : Indicator
     [InputParameter("Depth ladder sizes (in hundreds, as Market Depth shows them)", 139)]
     public bool DepthLadderSizes = true;
 
+    // No numbers under 10 (your request, 2026-11-30); the bars still show.
+    [InputParameter("Depth ladder sizes shown from (hundreds)", 144, 1, 1_000_000, 1, 0)]
+    public int DepthLadderLeastSize = 10;
+
     // The tape on the chart (TapeView, your request, 2026-11-30): a time and sales list and each print as a dot at its
     // price, each with its own switch.
     // On 10-second charts only by default (your choice, 2026-11-30).
@@ -547,7 +551,8 @@ public sealed class KeyMovingAverages : Indicator
                 Math.Max(Math.Clamp(this.DepthLadderFullSeconds, 1, 600), Math.Clamp(this.DepthLadderFaintSeconds, 0.1, 60) * 2),
                 this.DepthLadderBid,
                 this.DepthLadderAsk,
-                this.DepthLadderSizes));
+                this.DepthLadderSizes,
+                Math.Max(1, this.DepthLadderLeastSize)));
             shown.Add("depth ladder");
         }
 

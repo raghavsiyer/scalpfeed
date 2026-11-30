@@ -13,8 +13,9 @@ namespace ScalpFeedIndicators;
 /// <param name="FloatShare">With Float, full colour at this share of the stock's float (0.01 is 1%).</param>
 /// <param name="FaintSeconds">With TimeToClear, a level this many seconds of trading or less is faintest.</param>
 /// <param name="FullSeconds">With TimeToClear, a level this many seconds of trading or more is full colour.</param>
+/// <param name="LeastSize">With Sizes, a row's size is written only from this many hundreds.</param>
 internal sealed record DepthLadderLook(int Width, int Scale, (double Below, double Shares)[] Tiers, double VolumeMultiple, double FloatShare,
-    double FaintSeconds, double FullSeconds, Color Bid, Color Ask, bool Sizes);
+    double FaintSeconds, double FullSeconds, Color Bid, Color Ask, bool Sizes, double LeastSize);
 
 /// <summary>The depth ladder's colour scales, as Key Moving Averages' setting stores them.</summary>
 internal static class DepthLadderScale
@@ -328,12 +329,13 @@ internal sealed class DepthLadderView(Indicator owner)
         }
 
         // The sizes, whatever the bars' height: from the best price out, each with room from the last so none overlap
-        // (DepthLadder.Labelled). No backing behind them (your choice, 2026-11-30).
+        // (DepthLadder.Labelled), and none under 10 hundred by default (your request, 2026-11-30). No backing behind them
+        // (your choice, the same day).
         if (!settings.Sizes)
             return;
 
         float labelHeight = this.font.GetHeight(graphics);
-        foreach (int i in DepthLadder.Labelled(ys, labelHeight, area.Top, area.Bottom))
+        foreach (int i in DepthLadder.LabelledSizes(rows, ys, settings.LeastSize, labelHeight, area.Top, area.Bottom))
         {
             string size = DepthLadder.Hundreds(rows[i].Shares).ToString("#,0");
             var measured = graphics.MeasureString(size, this.font);
