@@ -316,6 +316,12 @@ internal sealed class PaperTrading : ITraderSink
 
     public void OnTraderFill(IbkrFill fill)
     {
+        // IBKR can send the position before the fill that made it, so the position goes again once its fills are in,
+        // for its line to be at the fill (EntryPrice).
+        var position = this.trader?.Positions().FirstOrDefault(p => p.Account == fill.Account && p.Symbol == fill.Symbol);
+        if (position is { Quantity: not 0 })
+            this.push(this.PositionMessage(position));
+
         // The commission comes in a message of its own just after; wait a moment for it, but not forever.
         if (double.IsNaN(fill.Commission))
         {
@@ -376,21 +382,39 @@ internal sealed class PaperTrading : ITraderSink
     private Dictionary<string, bool> Closes(IReadOnlyList<IbkrFill> fills)
     {
         lock (this.startGate)
-        {
-            if (this.startQuantity == null)
-            {
-                this.startQuantity = [];
-                foreach (var p in this.trader?.Positions() ?? [])
-                    this.startQuantity[PositionId(p)] = p.Quantity;
-                foreach (var f in fills)
-                {
-                    string key = IbkrTrader.PositionKey(f.Account, f.Symbol);
-                    this.startQuantity[key] = this.startQuantity.GetValueOrDefault(key) - (f.Buy ? f.Shares : -f.Shares);
-                }
-            }
+            return IbkrTrader.Closes(fills, this.StartsLocked(fills));
+    }
 
-            return IbkrTrader.Closes(fills, this.startQuantity);
+    /// <summary>Each position's quantity before the fills first seen, by PositionKey: IBKR's position then, less those fills.</summary>
+    private Dictionary<string, double> StartsLocked(IReadOnlyList<IbkrFill> fills)
+    {
+        if (this.startQuantity == null)
+        {
+            this.startQuantity = [];
+            foreach (var p in this.trader?.Positions() ?? [])
+                this.startQuantity[PositionId(p)] = p.Quantity;
+            foreach (var f in fills)
+            {
+                string key = IbkrTrader.PositionKey(f.Account, f.Symbol);
+                this.startQuantity[key] = this.startQuantity.GetValueOrDefault(key) - (f.Buy ? f.Shares : -f.Shares);
+            }
         }
+
+        return this.startQuantity;
+    }
+
+    /// <summary>
+    /// The price a position shows, its line on the chart: the average fill of the shares it holds, fees left out
+    /// (IbkrTrader.EntryPrice; your request, 2026-11-30). IBKR's avgCost, which has the commission in it, only when the
+    /// fills don't account for the shares, as for shares carried from before today and never flat since.
+    /// </summary>
+    private double EntryPrice(IbkrPosition p)
+    {
+        var fills = this.trader?.Fills() ?? [];
+        double entry;
+        lock (this.startGate)
+            entry = IbkrTrader.EntryPrice(fills, p.Account, p.Symbol, this.StartsLocked(fills).GetValueOrDefault(PositionId(p)), p.Quantity);
+        return entry > 0 ? entry : p.AvgCost;
     }
 
     private static string Describe(IbkrOrderTicket t) => t.Type switch
@@ -529,7 +553,7 @@ internal sealed class PaperTrading : ITraderSink
             AccountId = p.Account,
             Side = p.Quantity > 0 ? Side.Buy : Side.Sell,
             Quantity = Math.Abs(p.Quantity),
-            OpenPrice = p.AvgCost,
+            OpenPrice = this.EntryPrice(p),
             OpenTime = this.positionOpened.GetOrAdd(id, _ => DateTime.UtcNow),
         };
     }

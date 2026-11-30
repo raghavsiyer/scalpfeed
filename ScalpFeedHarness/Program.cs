@@ -2771,6 +2771,22 @@ async Task RunTrader()
         $"from flat: buy 1,000 opens, selling 400 and 600 close, then selling 300 opens a short that buying 300 closes; each symbol on its own ({string.Join(" ", closes.Select(c => c.Key + (c.Value ? "=close" : "=open")))})");
     var carried = IbkrTrader.Closes([F("g", 0, false, 500)], new Dictionary<string, double> { [IbkrTrader.PositionKey("DU1", "SEAT")] = 500 });
     Check(carried["g"], "held overnight: the first sell of the day closes");
+
+    // The position's line at the fill, fees left out (your request, 2026-11-30): IBKR's avgCost has the commission in it.
+    IbkrFill G(string id, int sec, bool buy, double shares, double price, string symbol = "APUS") => new(id, 1, "DU1", symbol, buy, shares, price, day.AddSeconds(sec), 1);
+    double Entry(IEnumerable<IbkrFill> fills, double start, double now, string symbol = "APUS") => IbkrTrader.EntryPrice(fills, "DU1", symbol, start, now);
+    Check(Entry([G("1", 0, true, 100, 4.20)], 0, 100) == 4.20, "APUS bought 100 at 4.20 with a $1 commission: the line's at 4.20, not IBKR's 4.21");
+    var blocks = Enumerable.Range(0, 10).Select(i => G($"b{i}", i, true, 10, 1.50 + (i / 100.0))).ToList();
+    Check(Math.Abs(Entry(blocks, 0, 100) - 1.545) < 1e-9, $"one order filled in ten blocks of 10 at 1.50 to 1.59: their average, 1.545 ({Entry(blocks, 0, 100)})");
+    var scaled = new[] { G("s1", 0, true, 100, 2.00), G("s2", 1, true, 300, 2.40), G("s3", 2, false, 200, 2.50) };
+    Check(Math.Abs(Entry(scaled, 0, 200) - 2.30) < 1e-9, $"100 at 2.00 and 300 at 2.40 average 2.30, and selling 200 leaves the rest at 2.30 ({Entry(scaled, 0, 200)})");
+    var flipped = new[] { G("f1", 0, true, 100, 3.00), G("f2", 1, false, 300, 3.20) };
+    Check(Entry(flipped, 0, -200) == 3.20, "long 100 then selling 300: short 200 from the fill that went through flat, 3.20");
+    var reopened = new[] { G("a1", 0, true, 100, 1.00), G("a2", 1, false, 100, 1.10), G("a3", 2, true, 50, 1.20), G("a4", 3, true, 40, 9.99, "OTHR") };
+    Check(Entry(reopened, 0, 50) == 1.20, "flat, then 50 at 1.20: 1.20, whatever another stock did");
+    Check(double.IsNaN(Entry([G("c1", 0, true, 100, 2.00)], 500, 600)), "500 carried from before today and never flat since: not known, so IBKR's avgCost stays");
+    Check(Entry([G("c2", 0, false, 500, 2.00), G("c3", 1, true, 100, 2.10)], 500, 100) == 2.10, "carried 500 sold out, then 100 bought at 2.10: known again from flat");
+    Check(double.IsNaN(Entry([G("n1", 0, true, 100, 4.20)], 0, 200)), "IBKR holds 200 but only 100 of fills are in: not known yet, until the next fill comes");
     double pct = IbkrTrader.PnlPercent(false, 3.60, 100, 14, 13);
     Check(Math.Abs(pct - (13.0 / 346 * 100)) < 1e-9, $"selling 100 at 3.60 for 14 gross, 13 net: the shares cost 346, so +3.76% ({pct:0.00})");
     double cover = IbkrTrader.PnlPercent(true, 3.40, 100, 9, 8);

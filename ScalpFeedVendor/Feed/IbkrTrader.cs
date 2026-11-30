@@ -948,6 +948,43 @@ internal sealed class IbkrTrader
         return closes;
     }
 
+    /// <summary>
+    /// The average fill price of the shares a position holds now, fees left out (your request, 2026-11-30: the chart's
+    /// position line is to be the fill). IBKR's avgCost has the commission in it, so APUS's line read 4.32 for a 4.20
+    /// fill. Replays the position's fills in time order from its quantity before them (start): a fill from flat or with
+    /// the position adds at its price, one against it takes shares off at the average, and one that reaches flat or goes
+    /// through it starts over at its own price. NaN when the fills don't account for what's held now: shares carried
+    /// from before the first fill and never flat since, or a fill not in yet.
+    /// </summary>
+    internal static double EntryPrice(IEnumerable<IbkrFill> fills, string account, string symbol, double start, double now)
+    {
+        double held = start, cost = 0;
+        bool known = start == 0;
+        foreach (var f in fills.Where(f => f.Account == account && f.Symbol == symbol).OrderBy(f => f.TimeUtc))
+        {
+            double signed = f.Buy ? f.Shares : -f.Shares;
+            if (held == 0 || Math.Sign(held) == Math.Sign(signed))
+            {
+                cost += signed * f.Price;
+                held += signed;
+            }
+            else if (Math.Abs(signed) < Math.Abs(held))
+            {
+                double average = cost / held;
+                held += signed;
+                cost = known ? held * average : 0;
+            }
+            else
+            {
+                held += signed;
+                cost = held * f.Price;
+                known = true;
+            }
+        }
+
+        return known && held != 0 && Math.Abs(held - now) < 1e-6 ? cost / held : double.NaN;
+    }
+
     /// <summary>IBKR's number, or NaN for its "not set" (the largest double, 1.7976931348623157E308).</summary>
     internal static double Reported(double value) => Math.Abs(value) > 1e300 ? double.NaN : value;
 
