@@ -230,12 +230,18 @@ public sealed class KeyMovingAverages : Indicator
     [InputParameter("Depth ladder (while this stock's Market Depth is open)", 130)]
     public bool ShowDepthLadder = true;
 
-    [InputParameter("Depth ladder full colour at", 131, variants: new object[]
+    // The last minute's volume by default (your choice, 2026-11-30, after the largest size on either side the same day).
+    // A new name, not "Depth ladder full colour at": workspaces may have saved that with the old default.
+    [InputParameter("Depth ladder colours relative to", 131, variants: new object[]
     {
+        "The last minute's traded volume", DepthLadderMinuteVolume,
         "The largest size on either side", DepthLadderLargest,
         "A size for the stock's price tier", DepthLadderTiers,
     })]
-    public int DepthLadderScale = DepthLadderLargest;
+    public int DepthLadderColours = DepthLadderMinuteVolume;
+
+    [InputParameter("Depth ladder full colour at (times the last minute's volume)", 140, 0.05, 20, 0.05, 2)]
+    public double DepthLadderVolumeMultiple = 1;
 
     [InputParameter("Depth ladder tier: under $1, full colour at (shares)", 132, 100, 100_000_000, 100, 0)]
     public int DepthLadderUnder1 = 50_000;
@@ -261,8 +267,9 @@ public sealed class KeyMovingAverages : Indicator
     [InputParameter("Depth ladder sizes (in hundreds, as Market Depth shows them)", 139)]
     public bool DepthLadderSizes = true;
 
-    private const int DepthLadderLargest = 0;
-    private const int DepthLadderTiers = 1;
+    private const int DepthLadderLargest = ScalpFeedIndicators.DepthLadderScale.Largest;
+    private const int DepthLadderTiers = ScalpFeedIndicators.DepthLadderScale.Tiers;
+    private const int DepthLadderMinuteVolume = ScalpFeedIndicators.DepthLadderScale.MinuteVolume;
 
     private const int FixedRangeNumberOfRows = 0;
     private const int FixedRangeTicksPerRow = 1;
@@ -445,8 +452,9 @@ public sealed class KeyMovingAverages : Indicator
             this.depthLadder ??= new DepthLadderView(this);
             this.depthLadder.Start(this.Symbol, new DepthLadderLook(
                 Math.Max(20, this.DepthLadderWidth),
-                this.DepthLadderScale == DepthLadderTiers,
+                this.DepthLadderColours,
                 [(1, this.DepthLadderUnder1), (5, this.DepthLadderUnder5), (20, this.DepthLadderUnder20), (double.PositiveInfinity, this.DepthLadderOver20)],
+                Math.Max(0.05, this.DepthLadderVolumeMultiple),
                 this.DepthLadderBid,
                 this.DepthLadderAsk,
                 this.DepthLadderSizes));

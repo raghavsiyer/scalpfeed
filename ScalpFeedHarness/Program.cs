@@ -2065,6 +2065,28 @@ void RunDepthLadder()
     Check(DepthLadder.TierPrice([], asks) == 2.58 && double.IsNaN(DepthLadder.FullAt([], [], false, tiers)) && double.IsNaN(DepthLadder.FullAt([], [], true, tiers)),
         "one side only goes by that side; an empty book has no scale, so nothing is drawn");
     Check(DepthLadder.Hundreds(2000) == 20 && DepthLadder.Hundreds(300) == 3 && DepthLadder.Hundreds(85) == 1, "sizes read as the Market Depth panel shows them, in hundreds");
+
+    // Full colour at the last minute's traded shares (your choice, 2026-11-30).
+    Check(DepthLadder.FullAtVolume(12_000, 1, bids, asks) == 12_000 && DepthLadder.FullAtVolume(12_000, 0.5, bids, asks) == 6_000,
+        "by volume: full colour at the minute's 12,000 shares, or half of it at 0.5");
+    Check(DepthLadder.FullAtVolume(0, 1, bids, asks) == 5000 && DepthLadder.FullAtVolume(double.NaN, 1, bids, asks) == 5000,
+        "a minute with nothing traded, or none yet, goes by the largest row on either side, 5,000");
+    var minute = new RollingVolume();
+    long Ms(double s) => 2_000_000 + (long)(s * 1000);
+    Check(double.IsNaN(minute.PerMinute(Ms(0))), "not started: nothing");
+    minute.Start(Ms(0));
+    minute.Add(Ms(1), 500);
+    minute.Add(Ms(9), 1500);
+    Check(double.IsNaN(minute.PerMinute(Ms(10))), "under 15 seconds in: nothing yet");
+    Check(minute.PerMinute(Ms(20)) == 6000, $"2,000 shares in 20 s scales to 6,000 a minute ({minute.PerMinute(Ms(20))})");
+    minute.Add(Ms(40), 3000);
+    minute.Add(Ms(40), 0);
+    minute.Add(Ms(40), -5);
+    Check(minute.PerMinute(Ms(60)) == 5000, $"a whole minute: 500 + 1,500 + 3,000 ({minute.PerMinute(Ms(60))})");
+    Check(minute.PerMinute(Ms(61.5)) == 4500 && minute.PerMinute(Ms(69.5)) == 3000, "the oldest prints leave as the minute moves on");
+    Check(minute.PerMinute(Ms(200)) == 0, "a stock that stops trading falls to 0");
+    minute.Start(Ms(300));
+    Check(double.IsNaN(minute.PerMinute(Ms(301))), "starting again forgets the last stock's prints");
 }
 
 // Trades a minute from tastytrade's prints (TradeRate). Times in milliseconds, as Environment.TickCount64.

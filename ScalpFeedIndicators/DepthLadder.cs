@@ -77,10 +77,83 @@ internal static class DepthLadder
         return largest > 0 ? largest : double.NaN;
     }
 
+    /// <summary>
+    /// Full colour at a multiple of the shares traded in the last minute (your choice, 2026-11-30): a level as big as a
+    /// minute's trading reads full at 1. A minute with nothing traded would make every level full, so then it's the
+    /// largest row on either side; NaN with neither.
+    /// </summary>
+    public static double FullAtVolume(double minuteShares, double multiple, IReadOnlyList<Row> bids, IReadOnlyList<Row> asks) =>
+        minuteShares > 0 && multiple > 0 ? minuteShares * multiple : FullAt(bids, asks, byTier: false, []);
+
     /// <summary>How strongly a row is coloured, 0 to 1: its share of full colour, capped at full.</summary>
     public static double Strength(double shares, double fullAt) =>
         fullAt > 0 && shares > 0 ? Math.Min(1, shares / fullAt) : 0;
 
     /// <summary>A row's size as the Market Depth panel reads it: whole hundreds, at least 1.</summary>
     public static double Hundreds(double shares) => Math.Max(1, Math.Floor(shares / SharesPerUnit));
+}
+
+/// <summary>
+/// Shares traded in the last minute, from the chart's prints as they arrive. In the first minute after it starts, the
+/// shares so far scaled to a minute, once that's 15 seconds; NaN before. Times are Environment.TickCount64, which doesn't
+/// jump when Quantower corrects its clock. Locks for itself: prints come on the feed's thread, paints on the chart's.
+/// </summary>
+internal sealed class RollingVolume
+{
+    public const long WindowMs = 60_000;
+    public const long ShortestMs = 15_000;
+
+    private readonly object gate = new();
+    private readonly Queue<(long Ms, double Shares)> prints = new();
+    private double total;
+    private long sinceMs = -1;
+
+    public void Start(long nowMs)
+    {
+        lock (this.gate)
+        {
+            this.prints.Clear();
+            this.total = 0;
+            this.sinceMs = nowMs;
+        }
+    }
+
+    public void Add(long nowMs, double shares)
+    {
+        if (!(shares > 0))
+            return;
+
+        lock (this.gate)
+        {
+            if (this.sinceMs < 0)
+                return;
+            this.prints.Enqueue((nowMs, shares));
+            this.total += shares;
+            this.Prune(nowMs);
+        }
+    }
+
+    public double PerMinute(long nowMs)
+    {
+        lock (this.gate)
+        {
+            if (this.sinceMs < 0)
+                return double.NaN;
+
+            this.Prune(nowMs);
+            long span = nowMs - this.sinceMs;
+            if (span >= WindowMs)
+                return this.total;
+            return span < ShortestMs ? double.NaN : this.total * WindowMs / span;
+        }
+    }
+
+    private void Prune(long nowMs)
+    {
+        long cutoff = nowMs - WindowMs;
+        while (this.prints.Count > 0 && this.prints.Peek().Ms <= cutoff)
+            this.total -= this.prints.Dequeue().Shares;
+        if (this.prints.Count == 0)
+            this.total = 0;
+    }
 }

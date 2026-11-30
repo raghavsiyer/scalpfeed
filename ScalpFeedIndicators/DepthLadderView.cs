@@ -6,14 +6,24 @@ using TradingPlatform.BusinessLayer.Chart;
 namespace ScalpFeedIndicators;
 
 /// <param name="Width">The widest a row's bar goes, in pixels, at full colour.</param>
-/// <param name="ByTier">Full colour at the price tier's size; otherwise at the largest row on either side.</param>
+/// <param name="Scale">What full colour is: DepthLadderScale.MinuteVolume, Largest or Tiers.</param>
 /// <param name="Tiers">Upper price and shares for full colour, in rising order, the last open-ended.</param>
-internal sealed record DepthLadderLook(int Width, bool ByTier, (double Below, double Shares)[] Tiers, Color Bid, Color Ask, bool Sizes);
+/// <param name="VolumeMultiple">With MinuteVolume, full colour at this many times the last minute's traded shares.</param>
+internal sealed record DepthLadderLook(int Width, int Scale, (double Below, double Shares)[] Tiers, double VolumeMultiple, Color Bid, Color Ask, bool Sizes);
+
+/// <summary>The depth ladder's colour scales, as Key Moving Averages' setting stores them.</summary>
+internal static class DepthLadderScale
+{
+    public const int Largest = 0;
+    public const int Tiers = 1;
+    public const int MinuteVolume = 2;
+}
 
 /// <summary>
 /// The market depth as a ladder at the chart's right edge (your request, 2026-11-30): each price's bids or asks as a bar
 /// at that price, longer and stronger the larger it is, on one scale for both sides (DepthLadder), with its size in
-/// hundreds as the Market Depth panel shows it. Rows are the same ones the panel gets from the plugin, its venue rows
+/// hundreds as the Market Depth panel shows it. By default the scale is the shares traded in the last minute, from the
+/// chart's prints (Symbol.NewLast), so a level as big as a minute's trading is full colour (your choice, the same day). Rows are the same ones the panel gets from the plugin, its venue rows
 /// added up by price, without the Res and LULD marker rows.
 ///
 /// It reads the depth Quantower already keeps for the chart's stock and never asks for depth itself: the hotkeys trade
@@ -36,6 +46,7 @@ internal sealed class DepthLadderView(Indicator owner)
     private volatile bool shown;
     private long lastBookTicks;
     private string logged;
+    private readonly RollingVolume minute = new();
 
     public void Start(Symbol chartSymbol, DepthLadderLook settings)
     {
@@ -45,7 +56,9 @@ internal sealed class DepthLadderView(Indicator owner)
         if (chartSymbol == null)
             return;
 
+        this.minute.Start(Environment.TickCount64);
         chartSymbol.NewLevel2 += this.OnLevel2;
+        chartSymbol.NewLast += this.OnLast;
         this.timer = new System.Threading.Timer(_ => this.OnTimer(), null, RedrawMs, RedrawMs);
     }
 
@@ -54,7 +67,11 @@ internal sealed class DepthLadderView(Indicator owner)
         var was = this.symbol;
         this.symbol = null;
         if (was != null)
+        {
             was.NewLevel2 -= this.OnLevel2;
+            was.NewLast -= this.OnLast;
+        }
+
         this.timer?.Dispose();
         this.timer = null;
         Interlocked.Exchange(ref this.lastBookTicks, 0);
@@ -64,6 +81,16 @@ internal sealed class DepthLadderView(Indicator owner)
     {
         Interlocked.Exchange(ref this.lastBookTicks, DateTime.UtcNow.Ticks);
         this.dirty = true;
+    }
+
+    /// <summary>A print on the chart's tape, toward the last minute's volume; the scale moves with it, so the ladder redraws.</summary>
+    private void OnLast(Symbol from, Last last)
+    {
+        if (last != null)
+        {
+            this.minute.Add(Environment.TickCount64, last.Size);
+            this.dirty = true;
+        }
     }
 
     private bool Fresh()
@@ -108,7 +135,13 @@ internal sealed class DepthLadderView(Indicator owner)
 
             var bids = DepthLadder.ByPrice((book.Bids ?? []).Select(i => (i.Price, i.Size, i.MMID)), bids: true);
             var asks = DepthLadder.ByPrice((book.Asks ?? []).Select(i => (i.Price, i.Size, i.MMID)), bids: false);
-            double fullAt = DepthLadder.FullAt(bids, asks, settings.ByTier, settings.Tiers);
+            double minuteShares = this.minute.PerMinute(Environment.TickCount64);
+            double fullAt = settings.Scale switch
+            {
+                DepthLadderScale.MinuteVolume => DepthLadder.FullAtVolume(minuteShares, settings.VolumeMultiple, bids, asks),
+                DepthLadderScale.Tiers => DepthLadder.FullAt(bids, asks, byTier: true, settings.Tiers),
+                _ => DepthLadder.FullAt(bids, asks, byTier: false, settings.Tiers),
+            };
             if (double.IsNaN(fullAt))
                 return;
 
@@ -128,9 +161,15 @@ internal sealed class DepthLadderView(Indicator owner)
                 graphics.Restore(state);
             }
 
-            this.LogOnce($"{stock.Name} {bids.Count}/{asks.Count}/{settings.ByTier}",
-                () => $"Depth ladder {stock.Name}: {bids.Count} bid and {asks.Count} ask prices, full colour at {fullAt:#,0} shares " +
-                      (settings.ByTier ? $"(price tier for {DepthLadder.TierPrice(bids, asks)})" : "(the largest on either side)"));
+            string why = settings.Scale switch
+            {
+                DepthLadderScale.MinuteVolume when minuteShares > 0 => $"{settings.VolumeMultiple:0.##} x the last minute's {minuteShares:#,0} shares",
+                DepthLadderScale.MinuteVolume => "the largest on either side, as nothing traded in the last minute or it's under 15 s in",
+                DepthLadderScale.Tiers => $"the price tier for {DepthLadder.TierPrice(bids, asks)}",
+                _ => "the largest on either side",
+            };
+            this.LogOnce($"{stock.Name} {settings.Scale} {minuteShares > 0}",
+                () => $"Depth ladder {stock.Name}: {bids.Count} bid and {asks.Count} ask prices, full colour at {fullAt:#,0} shares ({why})");
         }
         catch (Exception ex)
         {
