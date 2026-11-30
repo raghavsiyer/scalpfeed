@@ -5,14 +5,15 @@ namespace ScalpFeedVendor.Feed;
 
 /// <summary>
 /// An order a key sends: buy or sell, limit at the ask (buy) or bid (sell) plus or minus the offset, a share of the
-/// price (0.05 is 5%), with this time in force (DAY, GTC or IOC). The size is the shares given, or with OfPosition that share of the position it closes
+/// price (0.05 is 5%), with this time in force (DAY, GTC or IOC). The size is the shares given; or with Dollars, as many
+/// shares as that pays for at the order's limit; or with OfPosition that share of the position it closes
 /// (1 the whole position, 0.5 half), whole shares rounded down: a sell the long position, a buy a short one.
 /// </summary>
 /// <param name="WorkSeconds">
 /// With more than zero, how long the order works from 9:30 to 16:00 ET before what's left is cancelled, as DAY, instead
 /// of being IOC (HotkeyBuys).
 /// </param>
-internal sealed record OrderHotkey(string Keys, bool Buy, double Shares, double Offset, string Tif, double OfPosition = 0, double WorkSeconds = 0)
+internal sealed record OrderHotkey(string Keys, bool Buy, double Shares, double Offset, string Tif, double OfPosition = 0, double WorkSeconds = 0, double Dollars = 0)
 {
     /// <summary>How long a buy key's order works in regular hours: 1 second (your choice, 2026-11-24, on paper). It was IOC.</summary>
     public const double BuyWorkSeconds = 1;
@@ -36,14 +37,17 @@ internal sealed record OrderHotkey(string Keys, bool Buy, double Shares, double 
     /// <summary>Then how long it waits for IBKR's position to count those orders' last fills before going by the one it has.</summary>
     public static readonly TimeSpan PositionWait = TimeSpan.FromMilliseconds(500);
 
-    /// <summary>Alt+1: buy 1,000 shares, limit at the ask plus 2.5%, working for a second (your requests, 2026-11-18, 19 and 24).</summary>
-    public static OrderHotkey BuyAsk { get; } = new("Alt+1", true, 1000, OffsetShare, "IOC", WorkSeconds: BuyWorkSeconds);
+    /// <summary>
+    /// Alt+1: buy $2,000 worth, limit at the ask plus 2.5%, working for a second (your requests, 2026-11-18, 19 and 24;
+    /// $2,000 since 2026-11-30, 1,000 shares before).
+    /// </summary>
+    public static OrderHotkey BuyTwoThousandDollars { get; } = new("Alt+1", true, 0, OffsetShare, "IOC", WorkSeconds: BuyWorkSeconds, Dollars: 2000);
 
-    /// <summary>Alt+2: buy 2,000 shares, otherwise as Alt+1 (your request, 2026-11-18).</summary>
-    public static OrderHotkey BuyTwoThousand { get; } = new("Alt+2", true, 2000, OffsetShare, "IOC", WorkSeconds: BuyWorkSeconds);
+    /// <summary>Alt+2: buy $1,000 worth, otherwise as Alt+1 (your request, 2026-11-30; 2,000 shares before).</summary>
+    public static OrderHotkey BuyThousandDollars { get; } = new("Alt+2", true, 0, OffsetShare, "IOC", WorkSeconds: BuyWorkSeconds, Dollars: 1000);
 
-    /// <summary>Alt+3: buy 4,000 shares, otherwise as Alt+1 (your request, 2026-11-24).</summary>
-    public static OrderHotkey BuyFourThousand { get; } = new("Alt+3", true, 4000, OffsetShare, "IOC", WorkSeconds: BuyWorkSeconds);
+    /// <summary>Alt+3: buy 1,000 shares, otherwise as Alt+1 (your request, 2026-11-30; 4,000 shares before).</summary>
+    public static OrderHotkey BuyThousand { get; } = new("Alt+3", true, 1000, OffsetShare, "IOC", WorkSeconds: BuyWorkSeconds);
 
     /// <summary>Alt+0: buy 1 share, otherwise as Alt+1 (your request, 2026-11-23).</summary>
     public static OrderHotkey BuyOne { get; } = new("Alt+0", true, 1, OffsetShare, "IOC", WorkSeconds: BuyWorkSeconds);
@@ -54,9 +58,10 @@ internal sealed record OrderHotkey(string Keys, bool Buy, double Shares, double 
     /// <summary>Shift+X: sell half the position, limit at the bid minus 2.5%, immediate or cancel (your request, 2026-11-18).</summary>
     public static OrderHotkey SellHalf { get; } = new("Shift+X", false, 0, OffsetShare, "IOC", OfPosition: 0.5);
 
-    /// <summary>"the whole position", "half the position", or the shares.</summary>
+    /// <summary>"the whole position", "half the position", the dollars' worth, or the shares.</summary>
     public string Size() => this.OfPosition switch
     {
+        <= 0 when this.Dollars > 0 => $"${this.Dollars:#,0} worth",
         <= 0 => $"{this.Shares:#,0} shares",
         1 => "the whole position",
         0.5 => "half the position",
@@ -163,6 +168,14 @@ internal static class OrderHotkeys
             limit = Math.Max(Math.Max(limit, SellFloor(target)), lowest);
         if (!(limit > 0))
             return (null, quote, $"{target.Symbol}'s limit would be {limit}");
+
+        // A dollar key buys as many whole shares as its dollars pay for at the limit, so a fill never costs more.
+        if (hotkey.Dollars > 0 && hotkey.OfPosition <= 0)
+        {
+            shares = Math.Floor((hotkey.Dollars / limit) + 1e-9);
+            if (!(shares >= 1))
+                return (null, quote, $"${hotkey.Dollars:#,0} doesn't buy one share of {target.Symbol} at {limit}");
+        }
 
         string tif = TifAt(hotkey, utc ?? DateTime.UtcNow);
         return (new IbkrOrderTicket(target.Symbol, hotkey.Buy, shares, "LMT", limit, double.NaN, tif), quote, null);
