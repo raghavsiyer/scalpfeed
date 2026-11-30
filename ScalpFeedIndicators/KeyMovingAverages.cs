@@ -240,8 +240,10 @@ public sealed class KeyMovingAverages : Indicator
     })]
     public int DepthLadderColours = DepthLadderMinuteVolume;
 
-    [InputParameter("Depth ladder full colour at (times the last minute's volume)", 140, 0.05, 20, 0.05, 2)]
-    public double DepthLadderVolumeMultiple = 1;
+    // Half the minute's volume (your choice, 2026-11-30, after the whole minute's the same day). A new name, not "Depth
+    // ladder full colour at (times the last minute's volume)": workspaces may have saved that at 1.
+    [InputParameter("Depth ladder full colour at (fraction of the last minute's volume)", 140, 0.05, 20, 0.05, 2)]
+    public double DepthLadderVolumeMultiple = 0.5;
 
     [InputParameter("Depth ladder tier: under $1, full colour at (shares)", 132, 100, 100_000_000, 100, 0)]
     public int DepthLadderUnder1 = 50_000;
