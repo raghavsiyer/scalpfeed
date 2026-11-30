@@ -3808,6 +3808,28 @@ async Task RunIbkrBars()
     while (client.State != IbkrState.Live && timer.Elapsed < TimeSpan.FromSeconds(10))
         await Task.Delay(20);
 
+    // In regular hours IBKR counts as down after 5 s with no data at all (FeedHealth), and the stand-in sends nothing
+    // through the ~10 s of the unanswered request below, so later loads would come back empty from 9:30 to 16:00 ET
+    // only. A quote every half second, the whole way through, keeps it live whatever the time of day.
+    client.SetQuote("KEEP", true);
+    await Until(() => gateway.MarketDataRequests.Any(r => r.Symbol == "KEEP" && r.Exchange == "SMART"), 5_000);
+    using var keepAlive = new CancellationTokenSource();
+    var quoting = Task.Run(async () =>
+    {
+        while (!keepAlive.IsCancellationRequested)
+        {
+            try
+            {
+                gateway.SendSmartQuote("KEEP", 1.00, 100, 1.01, 100);
+                await Task.Delay(500, keepAlive.Token);
+            }
+            catch (Exception ex) when (ex is OperationCanceledException or InvalidOperationException or IOException or ObjectDisposedException)
+            {
+                // Stopping, or between connections.
+            }
+        }
+    });
+
     gateway.HistoryPolicy["GOOD"] = (FakeGateway.Answer.Row, "1793960400\01.5\01.75\01.25\01.625\012300\01.6\041\01793960460\01.625\01.8\01.6\01.7\00\01.7\00\0", 2);
     var bars = await client.LoadBarsAsync("GOOD", "1 min", "3600 S", "", CancellationToken.None);
     Check(bars.Count == 2 && bars[0].TimeMs == 1793960400000 && bars[0].High == 1.75 && bars[0].Close == 1.625 && bars[0].Volume == 12300 && bars[0].Count == 41 && bars[1].Volume == 0, "bars are read field by field");
@@ -3870,6 +3892,8 @@ async Task RunIbkrBars()
     var dropped = await pending;
     Check(dropped.Count == 0 && timer.Elapsed < TimeSpan.FromSeconds(3), $"losing the connection comes back empty ({timer.ElapsedMilliseconds} ms)");
 
+    keepAlive.Cancel();
+    await quoting;
     await client.StopAsync();
 }
 
