@@ -3375,6 +3375,26 @@ async Task RunHotkey()
     var withAlt0 = new List<(uint, uint)> { (HotkeyListener.Alt, '1'), (HotkeyListener.Alt, '2'), (HotkeyListener.Alt, '0') };
     Check(OrderHotkeys.OnKeyDown(withAlt0, '0', HotkeyListener.Alt, false, true, true) == (2, true) && OrderHotkeys.OnKeyDown(withAlt0, '0', 0, false, true, false) == (-1, false),
         "Alt+0 fires as its own key, even with a text cursor; 0 alone types a 0");
+    // Alt+4: $1,000 one tick above the bid, resting; with a one-tick spread that's the ask (your choices, 2026-11-30).
+    var alt4 = OrderHotkey.BuyInsideBid;
+    Check(alt4 is { Keys: "Alt+4", Buy: true, Dollars: 1000, InsideBid: true, Tif: "DAY", WorkSeconds: 0, OfPosition: 0 } && OrderHotkeys.TryParseKeys("Alt+4", out m, out vk) && m == HotkeyListener.Alt && vk == '4',
+        "Alt+4 buys $1,000 worth inside the spread, a DAY order with no working time, on Alt and the 4 key");
+    Check(OrderHotkeys.TifAt(alt4, rth) == "DAY" && OrderHotkeys.WorkFor(alt4, rth) == TimeSpan.Zero && OrderHotkeys.WorkFor(alt4, Utc(18, 12, 0)) == TimeSpan.Zero,
+        "it rests in regular hours and outside them, until it fills or is cancelled");
+    Check(alt4.Describe() == "buy $1,000 worth, DAY until filled or cancelled, limit 1 tick above the bid, never above the ask", $"it says what it does ({alt4.Describe()})");
+    var wide = OrderHotkeys.Decide(alt4, [new HotkeyQuote("WIDE", 1.20, 1.25, false)], rth);
+    Check(wide.Ticket == new IbkrOrderTicket("WIDE", true, 826, "LMT", 1.21, double.NaN, "DAY") && wide.Quote == 1.20,
+        $"bid 1.20, ask 1.25: 826 shares at 1.21, a cent over the bid ({wide.Ticket})");
+    Check(OrderHotkeys.Decide(alt4, [new HotkeyQuote("TIGHT", 1.20, 1.21, false)], rth).Ticket is { LimitPrice: 1.21, Quantity: 826 }, "a one-cent spread: bid + 1 tick is the ask, which it takes");
+    Check(OrderHotkeys.InsideBidPrice(0.2700, 0.2710) == 0.2701 && OrderHotkeys.InsideBidPrice(0.2700, 0.2701) == 0.2701 && OrderHotkeys.InsideBidPrice(0.0512, 0.0530) == 0.0513,
+        "under a dollar the tick is $0.0001: 0.2700 bid makes 0.2701, the ask itself when that's 0.2701");
+    Check(OrderHotkeys.Decide(alt4, [new HotkeyQuote("SUBP", 0.2700, 0.2710, false)], rth).Ticket is { LimitPrice: 0.2701, Quantity: 3702 }, "$1,000 at 0.2701 is 3,702 shares");
+    Check(OrderHotkeys.InsideBidPrice(1.20, 1.20) == 1.20 && OrderHotkeys.InsideBidPrice(1.20, 1.19) == 1.19 && OrderHotkeys.InsideBidPrice(0.9999, 1.01) == 1.00 && OrderHotkeys.InsideBidPrice(4.13, double.NaN) == 4.14,
+        "never above the ask, even locked or crossed; 0.9999 + a tick is 1.00; with no ask to go by, bid + 1 tick");
+    Check(OrderHotkeys.Decide(alt4, [new HotkeyQuote("NOASK", 1.20, -1, false)], rth).Problem?.Contains("no IBKR ask") == true
+        && OrderHotkeys.Decide(alt4, [new HotkeyQuote("NOBID", -1, 1.21, false)], rth).Problem?.Contains("no IBKR bid") == true,
+        "no ask or no bid: nothing sent, and says which");
+
     Check(OrderHotkeys.Decide(alt1, []).Problem?.Contains("no market depth") == true, "no depth open: nothing, and says so");
     var two = OrderHotkeys.Decide(alt1, [svre, new HotkeyQuote("CRMN", 1.20, 1.21, false)]);
     Check(two.Ticket == null && two.Problem.Contains("SVRE, CRMN"), $"two depths open: nothing, naming them ({two.Problem})");

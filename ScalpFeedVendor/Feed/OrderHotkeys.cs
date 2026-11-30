@@ -13,7 +13,11 @@ namespace ScalpFeedVendor.Feed;
 /// With more than zero, how long the order works from 9:30 to 16:00 ET before what's left is cancelled, as DAY, instead
 /// of being IOC (HotkeyBuys).
 /// </param>
-internal sealed record OrderHotkey(string Keys, bool Buy, double Shares, double Offset, string Tif, double OfPosition = 0, double WorkSeconds = 0, double Dollars = 0)
+/// <param name="InsideBid">
+/// A buy priced one tick above the bid instead of through the ask, so it rests inside the spread; when the spread is one
+/// tick that's the ask, which it takes (OrderHotkeys.InsideBidPrice).
+/// </param>
+internal sealed record OrderHotkey(string Keys, bool Buy, double Shares, double Offset, string Tif, double OfPosition = 0, double WorkSeconds = 0, double Dollars = 0, bool InsideBid = false)
 {
     /// <summary>How long a buy key's order works in regular hours: 1 second (your choice, 2026-11-24, on paper). It was IOC.</summary>
     public const double BuyWorkSeconds = 1;
@@ -49,6 +53,13 @@ internal sealed record OrderHotkey(string Keys, bool Buy, double Shares, double 
     /// <summary>Alt+3: buy 1,000 shares, otherwise as Alt+1 (your request, 2026-11-30; 4,000 shares before).</summary>
     public static OrderHotkey BuyThousand { get; } = new("Alt+3", true, 1000, OffsetShare, "IOC", WorkSeconds: BuyWorkSeconds);
 
+    /// <summary>
+    /// Alt+4: buy $1,000 worth one tick above the bid, inside the spread, or at the ask when the spread is one tick; a DAY
+    /// order that rests until it fills, you cancel it, a sell key cancels it or another buy press replaces it (your
+    /// requests, 2026-11-30).
+    /// </summary>
+    public static OrderHotkey BuyInsideBid { get; } = new("Alt+4", true, 0, 0, "DAY", Dollars: 1000, InsideBid: true);
+
     /// <summary>Alt+0: buy 1 share, otherwise as Alt+1 (your request, 2026-11-23).</summary>
     public static OrderHotkey BuyOne { get; } = new("Alt+0", true, 1, OffsetShare, "IOC", WorkSeconds: BuyWorkSeconds);
 
@@ -68,8 +79,9 @@ internal sealed record OrderHotkey(string Keys, bool Buy, double Shares, double 
         _ => $"{this.OfPosition:P0} of the position",
     };
 
-    public string Describe() =>
-        $"{(this.Buy ? "buy" : "sell")} {this.Size()}, {(this.WorkSeconds > 0 ? $"DAY for {this.WorkSeconds:0.##} s (left working outside 9:30-16:00 ET)" : this.Tif + (this.Tif == "IOC" ? " (DAY outside 9:30-16:00 ET)" : ""))} limit at the {(this.Buy ? "ask plus" : "bid minus")} {this.Offset:0.##%}, at most {OrderHotkey.MaxOffset:0.00}";
+    public string Describe() => this.InsideBid
+        ? $"buy {this.Size()}, {this.Tif} until filled or cancelled, limit 1 tick above the bid, never above the ask"
+        : $"{(this.Buy ? "buy" : "sell")} {this.Size()}, {(this.WorkSeconds > 0 ? $"DAY for {this.WorkSeconds:0.##} s (left working outside 9:30-16:00 ET)" : this.Tif + (this.Tif == "IOC" ? " (DAY outside 9:30-16:00 ET)" : ""))} limit at the {(this.Buy ? "ask plus" : "bid minus")} {this.Offset:0.##%}, at most {OrderHotkey.MaxOffset:0.00}";
 }
 
 /// <summary>
@@ -134,7 +146,7 @@ internal static class OrderHotkeys
             return (null, double.NaN, $"{depth.Count} market depths are open ({string.Join(", ", depth.Select(d => d.Symbol))}), so it's not clear which stock");
 
         var target = depth[0];
-        double quote = hotkey.Buy ? target.Ask : target.Bid;
+        double quote = hotkey.Buy && !hotkey.InsideBid ? target.Ask : target.Bid;
         double shares = hotkey.Shares;
         if (hotkey.OfPosition > 0)
         {
@@ -161,9 +173,11 @@ internal static class OrderHotkeys
         if (target.Halted)
             return (null, quote, $"{target.Symbol} is halted");
         if (!(quote > 0))
-            return (null, quote, $"{target.Symbol} has no IBKR {(hotkey.Buy ? "ask" : "bid")}");
+            return (null, quote, $"{target.Symbol} has no IBKR {(hotkey.Buy && !hotkey.InsideBid ? "ask" : "bid")}");
+        if (hotkey.InsideBid && !(target.Ask > 0))
+            return (null, quote, $"{target.Symbol} has no IBKR ask");
 
-        double limit = LimitPrice(quote, hotkey.Buy ? hotkey.Offset : -hotkey.Offset);
+        double limit = hotkey.InsideBid ? InsideBidPrice(quote, target.Ask) : LimitPrice(quote, hotkey.Buy ? hotkey.Offset : -hotkey.Offset);
         if (!hotkey.Buy)
             limit = Math.Max(Math.Max(limit, SellFloor(target)), lowest);
         if (!(limit > 0))
@@ -179,6 +193,18 @@ internal static class OrderHotkeys
 
         string tif = TifAt(hotkey, utc ?? DateTime.UtcNow);
         return (new IbkrOrderTicket(target.Symbol, hotkey.Buy, shares, "LMT", limit, double.NaN, tif), quote, null);
+    }
+
+    /// <summary>
+    /// One tick above the bid, on IBKR's tick for stocks ($0.01 from a dollar, $0.0001 below), but never above the ask: with
+    /// a one-tick spread that's the ask, which it takes rather than sitting on the bid (your choice, 2026-11-30, after
+    /// first choosing to join the bid).
+    /// </summary>
+    public static double InsideBidPrice(double bid, double ask)
+    {
+        double tick = bid >= 1.0 ? 0.01 : 0.0001;
+        double above = Math.Round(bid + tick, bid + tick >= 1.0 ? 2 : 4, MidpointRounding.AwayFromZero);
+        return ask > 0 && ask < above ? ask : above;
     }
 
     /// <summary>

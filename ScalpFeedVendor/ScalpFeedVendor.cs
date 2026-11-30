@@ -23,10 +23,11 @@ public sealed class ScalpFeedVendor : MultiVendor
 
     /// <summary>
     /// The order hotkeys (OrderHotkeys): Alt+1 buys $2,000 worth, Alt+2 $1,000, Alt+3 1,000 shares and Alt+0 1 share, at
-    /// the ask plus 2.5%; Shift+Z sells the whole position and Shift+X half of it, at the bid minus 2.5%.
+    /// the ask plus 2.5%; Alt+4 buys $1,000 worth one tick above the bid, resting; Shift+Z sells the whole position and
+    /// Shift+X half of it, at the bid minus 2.5%.
     /// </summary>
     private static readonly IReadOnlyList<OrderHotkey> Hotkeys =
-        [OrderHotkey.BuyTwoThousandDollars, OrderHotkey.BuyThousandDollars, OrderHotkey.SellAll, OrderHotkey.SellHalf, OrderHotkey.BuyOne, OrderHotkey.BuyThousand];
+        [OrderHotkey.BuyTwoThousandDollars, OrderHotkey.BuyThousandDollars, OrderHotkey.SellAll, OrderHotkey.SellHalf, OrderHotkey.BuyOne, OrderHotkey.BuyThousand, OrderHotkey.BuyInsideBid];
 
     private TastytradeMarketVendor marketData;
     private PaperTrading trading;
@@ -113,7 +114,10 @@ public sealed class ScalpFeedVendor : MultiVendor
         double quote;
         string problem;
         var workFor = OrderHotkeys.WorkFor(hotkey, DateTime.UtcNow);
-        if (hotkey.WorkSeconds > 0 && paper != null && depth is [var stock])
+
+        // Every buy key goes through HotkeyBuys, one open at a time in a stock; Alt+4's has no working time, so it's left
+        // to rest until it fills or is cancelled, as every buy key's is outside 9:30-16:00 ET.
+        if (hotkey.Buy && hotkey.OfPosition <= 0 && paper != null && depth is [var stock])
         {
             // It may wait for the last buy's cancel, so it's decided then, on the quote then, for the same stock.
             var bought = paper.BuyFromHotkey(stock.Symbol, workFor, () =>
@@ -152,7 +156,10 @@ public sealed class ScalpFeedVendor : MultiVendor
         {
             double asked = OrderHotkeys.LimitPrice(quote, hotkey.Buy ? hotkey.Offset : -hotkey.Offset);
             string raised = !ticket.Buy && ticket.LimitPrice > asked ? $", raised from {asked} to Limit Down" : "";
-            string what = $"{(ticket.Buy ? "buy" : "sell")} {ticket.Quantity:#,0} {ticket.Symbol} {ticket.Tif}{(workFor > TimeSpan.Zero ? $" for {workFor.TotalSeconds:0.##} s" : "")} limit {ticket.LimitPrice} ({(ticket.Buy ? "ask" : "bid")} {quote} {(ticket.Buy ? "+" : "-")} {hotkey.Offset:0.##%}, at most {OrderHotkey.MaxOffset:0.00}{raised})";
+            string how = hotkey.InsideBid
+                ? $"bid {quote} + 1 tick, never above the ask"
+                : $"{(ticket.Buy ? "ask" : "bid")} {quote} {(ticket.Buy ? "+" : "-")} {hotkey.Offset:0.##%}, at most {OrderHotkey.MaxOffset:0.00}{raised}";
+            string what = $"{(ticket.Buy ? "buy" : "sell")} {ticket.Quantity:#,0} {ticket.Symbol} {ticket.Tif}{(workFor > TimeSpan.Zero ? $" for {workFor.TotalSeconds:0.##} s" : "")} limit {ticket.LimitPrice} ({how})";
             // Logged only: a pop-up for every order sent was noise (your request, 2026-11-19). One that sent
             // nothing still pops up, silently since 2026-11-23 (FeedAlarm.Muted).
             Log.Info($"[hotkey] {hotkey.Keys}: order {id}, {what}");
