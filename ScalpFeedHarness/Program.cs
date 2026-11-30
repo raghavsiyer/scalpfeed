@@ -1903,55 +1903,136 @@ async Task RunFloat()
     Check(back["gdhg"] == gdhg && !back["ZZZZ"].Known && back["ZZZZ"].Day == "2026-11-16", "the cache file reads back the same, a missing symbol included, whatever the case");
     File.Delete(cachePath);
 
-    // The fetcher, with a stand-in for Firecrawl.
+    // A stock screener row (data.alexandria[0].data.rows[i].data), with the base columns and the three asked for.
+    static string RowJson(string flt, string outstanding, string volume, string cap, string price) =>
+        $$"""{"averageVolume":{{volume}},"change":1.37,"float":{{flt}},"industry":"x","marketCap":{{cap}},"peRatio":null,"price":{{price}},"sharesOut":{{outstanding}},"volume":1}""";
+    var nvdaRow = JsonNode.Parse(RowJson("23177890116", "24147000000", "361705256.45", "3683624850000", "152.55"));
+    var nvda = FloatFacts.FromScreener(nvdaRow, "2026-11-30", ms);
+    Check(nvda is { Float: 23_177_890_116d, SharesOut: 24_147_000_000d, AverageVolume: 361_705_256d, Day: "2026-11-30" } && !FloatFacts.MaybeOrdinaryShares(nvdaRow),
+        $"a screener row's float, share count and 20-day volume, NVDA's on 2026-11-30, the statistics page's figures ({nvda.Float:#,0}, {nvda.SharesOut:#,0}, {nvda.AverageVolume:#,0})");
+    var noFloatRow = FloatFacts.FromScreener(JsonNode.Parse(RowJson("null", "46143", "3567827", "100000", "2")), "2026-11-30", ms);
+    Check(noFloatRow.Describe() == "no float on stockanalysis.com" && noFloatRow.SharesOut == 46_143, "a stock the screener has without a float (LGHL) says so, as from its statistics page");
+    string svreRow = RowJson("83560053168", "101814335346", "10726680.45", "295936016", "1.04"), staleRow = RowJson("29519326", "589088", "258069.8", "2662678", "4.52");
+    Check(FloatFacts.MaybeOrdinaryShares(JsonNode.Parse(svreRow)),
+        "SVRE on 2026-11-30, a float and share count over 3 times the 284.6M shares its market cap is priced on, may be an ADS counted in ordinary shares");
+    Check(!FloatFacts.MaybeOrdinaryShares(JsonNode.Parse(staleRow)), "a float left from before a reverse split, with the share count right (GDHG's 29.5M of 589,088), isn't");
+    Check(!FloatFacts.MaybeOrdinaryShares(JsonNode.Parse(RowJson("83560053168", "101814335346", "1", "null", "1.04"))) && !FloatFacts.MaybeOrdinaryShares(JsonNode.Parse(RowJson("83560053168", "101814335346", "1", "295936016", "0")))
+          && !FloatFacts.MaybeOrdinaryShares(JsonNode.Parse(RowJson("null", "101814335346", "1", "295936016", "1.04"))) && !FloatFacts.MaybeOrdinaryShares(null),
+        "nor, for want of anything to go by, one with no market cap, price or float");
+
+    // The fetcher, with a stand-in for Firecrawl: the screener's rows for the stocks asked, and statistics pages.
     var now = new DateTime(2026, 11, 16, 15, 0, 0, DateTimeKind.Utc);
     string key = null;
-    var sent = new ConcurrentQueue<string>();
-    var answers = new ConcurrentDictionary<string, (int, string)>();
-    int inFlight = 0, mostInFlight = 0;
+    int status = 200, inFlight = 0, mostInFlight = 0;
+    var calls = new ConcurrentQueue<(string Capability, string[] Symbols, JsonNode Options)>();
+    var rows = new ConcurrentDictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+    {
+        ["GDHG"] = RowJson("29519326", "47127140", "5256126", "200000000", "4.24"),
+        ["LGHL"] = RowJson("null", "46143", "3567827", "100000", "2"),
+        ["SVRE"] = svreRow,
+        ["STALE"] = staleRow,
+    };
+    string[] unlisted = ["ZQZQX", "GONE"];
+    var statistics = new ConcurrentDictionary<string, (int, string)>(StringComparer.OrdinalIgnoreCase);
     var arrived = new ConcurrentQueue<string>();
+    const string ScreenerNotFound = """{"success":true,"data":{"alexandria":[{"provider":"stockanalysis-com","capability":"securities/stock_screener","creditsCost":5,"error":{"code":"not_found","message":"None of the requested symbols are listed.","status":404}}]}}""";
     async Task<(int, string)> Send(string k, string json, CancellationToken ct)
     {
         int n = Interlocked.Increment(ref inFlight);
         mostInFlight = Math.Max(mostInFlight, n);
         await Task.Delay(30, ct);
         Interlocked.Decrement(ref inFlight);
-        string symbol = (string)JsonNode.Parse(json)["alexandria"]["options"]["symbol"];
-        sent.Enqueue(symbol);
-        return answers.GetValueOrDefault(symbol, (200, Stats(symbol, "1,000,000", "2,000,000", "500,000")));
+        var call = JsonNode.Parse(json)["alexandria"];
+        string capability = (string)call["capability"];
+        var options = call["options"];
+        if (capability == "securities/stock_statistics")
+        {
+            string symbol = (string)options["symbol"];
+            calls.Enqueue((capability, new[] { symbol }, options));
+            return statistics.GetValueOrDefault(symbol, (200, NotFound));
+        }
+
+        string[] asked = options["symbols"].AsArray().Select(s => (string)s).ToArray();
+        calls.Enqueue((capability, asked, options));
+        if (status != 200)
+            return (status, "{}");
+        var listed = asked.Where(s => !unlisted.Contains(s)).ToList();
+        if (listed.Count == 0)
+            return (200, ScreenerNotFound);
+        return (200, new JsonObject
+        {
+            ["success"] = true,
+            ["data"] = new JsonObject
+            {
+                ["alexandria"] = new JsonArray(new JsonObject
+                {
+                    ["provider"] = "stockanalysis-com",
+                    ["capability"] = capability,
+                    ["creditsCost"] = 5,
+                    ["data"] = new JsonObject
+                    {
+                        ["rows"] = new JsonArray(listed.Select(s => (JsonNode)new JsonObject
+                        {
+                            ["symbol"] = s.ToUpperInvariant(),
+                            ["data"] = JsonNode.Parse(rows.GetValueOrDefault(s, RowJson("1000000", "2000000", "500000", "4000000", "2"))),
+                        }).ToArray()),
+                        ["missing_symbols"] = new JsonArray(asked.Except(listed).Select(s => (JsonNode)s).ToArray()),
+                        ["next_offset"] = null,
+                    },
+                }),
+            },
+        }.ToJsonString());
     }
 
     using var floats = new FloatSource(arrived.Enqueue, cachePath, Send, () => key, () => now, Timeout.InfiniteTimeSpan);
+    async Task Tick(TimeSpan after)
+    {
+        now += after;
+        await floats.TickAsync();
+    }
+
     floats.Want("GDHG");
-    await floats.IdleAsync();
-    floats.RetryHeld();
-    await floats.IdleAsync();
-    Check(sent.IsEmpty && floats.Get("GDHG") == null, "with no key, nothing is sent");
+    await Tick(FloatSource.BatchAfter);
+    Check(calls.IsEmpty && floats.Get("GDHG") == null, "with no key, nothing is sent");
 
     key = "fc-test";
-    answers["GDHG"] = (200, Stats("GDHG", "29,519,326", "47,127,140", "5,256,126"));
-    answers["ZQZQX"] = (200, NotFound);
-    floats.RetryHeld();
-    await floats.IdleAsync();
-    Check(sent.SequenceEqual(new[] { "GDHG" }), "a symbol quoted before the key was in is fetched once it is, without being quoted again (SEAT, 2026-11-19)");
-    foreach (var s in new[] { "GDHG", "GMM", "ZQZQX", "BRK/B", "GDHG" })
-        floats.Want(s);
-    await floats.IdleAsync();
-    Check(sent.Order().SequenceEqual(new[] { "BRK.B", "GDHG", "GMM", "ZQZQX" }), $"each symbol asked once ({string.Join(" ", sent)})");
-    Check(mostInFlight == 1, "one request at a time");
-    Check(floats.Get("GDHG")?.Float == 29_519_326 && arrived.Contains("GDHG"), "the float is kept, and the connection told");
-    Check(floats.Get("ZQZQX") is { Known: false } && FloatFacts.ReadCache(cachePath).Count == 4, "a symbol the site doesn't have is kept as unknown, and all four are in the file");
+    await Tick(TimeSpan.FromSeconds(5));
+    Check(calls.Count == 1 && calls.Single().Symbols.SequenceEqual(["GDHG"]) && floats.Get("GDHG")?.Float == 29_519_326 && arrived.SequenceEqual(["GDHG"]),
+        "a stock quoted before the key was in is fetched once it is, without being quoted again (SEAT, 2026-11-19), and the connection told");
+    var firstOptions = calls.Single().Options;
+    Check(calls.Single().Capability == "securities/stock_screener" && firstOptions["columns"].AsArray().Select(c => (string)c).SequenceEqual(["float", "sharesOut", "averageVolume"]) && (int)firstOptions["limit"] == 500,
+        "from the stock screener, its float, share count and 20-day volume columns");
 
-    sent.Clear();
+    calls.Clear();
+    arrived.Clear();
+    foreach (var s in new[] { "GDHG", "GMM", "ZQZQX", "BRK/B", "GMM", "LGHL" })
+        floats.Want(s);
+    await Tick(TimeSpan.FromSeconds(20));
+    Check(calls.IsEmpty, "the first stock quoted waits 30 seconds, for others to go with it");
+    floats.Want("NEWCO");
+    now += TimeSpan.FromSeconds(10);
+    await Task.WhenAll(floats.TickAsync(), floats.TickAsync());
+    Check(calls.Count == 1 && calls.Single().Symbols.Order().SequenceEqual(["BRK.B", "GMM", "LGHL", "NEWCO", "ZQZQX"]) && mostInFlight == 1,
+        $"then one call for all of them, NEWCO quoted 10 seconds before included, by the site's names, GDHG not again ({string.Join(" ", calls.SelectMany(c => c.Symbols))})");
+    await Tick(FloatSource.BatchAfter);
+    Check(calls.Count == 1, "and none of them is asked for again");
+    Check(floats.Get("GMM") is { Known: true, Float: 1_000_000 } && floats.Get("BRK/B") is { Known: true } && floats.Get("LGHL")?.Describe() == "no float on stockanalysis.com"
+          && floats.Get("ZQZQX")?.Describe() == "not on stockanalysis.com",
+        "each kept under the name quoted; one the screener has no float for, and one it doesn't list, say so");
+    Check(arrived.Order().SequenceEqual(["BRK/B", "GMM", "LGHL", "NEWCO", "ZQZQX"]) && FloatFacts.ReadCache(cachePath).Count == 6,
+        $"the connection is told of each, and all six are in the file ({string.Join(" ", arrived)})");
+
+    calls.Clear();
     floats.Want("GDHG");
     floats.Want("ZQZQX");
-    await floats.IdleAsync();
-    Check(sent.IsEmpty, "not asked again the same day, found or not");
-    using (var reopened = new FloatSource(null, cachePath, Send, () => key, () => now))
+    await Tick(FloatSource.BatchAfter);
+    Check(calls.IsEmpty, "not asked again the same day, found or not");
+    using (var reopened = new FloatSource(null, cachePath, Send, () => key, () => now, Timeout.InfiniteTimeSpan))
     {
         reopened.Want("GDHG");
-        await reopened.IdleAsync();
-        Check(sent.IsEmpty && reopened.Get("GDHG")?.Float == 29_519_326, "nor after a restart: the file is read back");
+        now += FloatSource.BatchAfter;
+        await reopened.TickAsync();
+        Check(calls.IsEmpty && reopened.Get("GDHG")?.Float == 29_519_326, "nor after a restart: the file is read back");
     }
 
     // momo-algo shares the file: what it writes shows up here, and a fetch here keeps its entries.
@@ -1961,80 +2042,132 @@ async Task RunFloat()
     FloatFacts.WriteCache(cachePath, shared);
     await Task.Delay(2100);
     floats.Want("BOTX");
-    await floats.IdleAsync();
-    Check(sent.IsEmpty && floats.Get("BOTX")?.Float == 3_300_000, "a float the bot wrote to the file is used, not fetched again");
+    await Tick(FloatSource.BatchAfter);
+    Check(calls.IsEmpty && floats.Get("BOTX")?.Float == 3_300_000, "a float the bot wrote to the file is used, not fetched again");
     string freshPath = Path.Combine(dir, "fresh.json");
     using (var fresh = new FloatSource(null, freshPath, Send, () => key, () => now, Timeout.InfiniteTimeSpan))
     {
         FloatFacts.WriteCache(freshPath, new Dictionary<string, FloatFacts> { ["BOTZ"] = new(FloatFacts.DayOf(now), 5_500_000, 6_000_000, double.NaN, botMs) });
         fresh.Want("BOTZ");
-        await fresh.IdleAsync();
-        Check(sent.IsEmpty && fresh.Get("BOTZ")?.Float == 5_500_000, "even one written before anything is fetched here");
+        now += FloatSource.BatchAfter;
+        await fresh.TickAsync();
+        Check(calls.IsEmpty && fresh.Get("BOTZ")?.Float == 5_500_000, "even one written before anything is fetched here");
     }
-    sent.Clear();
+
+    arrived.Clear();
+    floats.Want("BOTW");
+    shared = FloatFacts.ReadCache(cachePath);
+    shared["BOTW"] = new FloatFacts(FloatFacts.DayOf(now), 2_200_000, 2_500_000, double.NaN, botMs);
+    FloatFacts.WriteCache(cachePath, shared);
+    await Task.Delay(2100);
+    await Tick(FloatSource.BatchAfter);
+    Check(calls.IsEmpty && floats.Get("BOTW")?.Float == 2_200_000 && arrived.SequenceEqual(["BOTW"]),
+        "a stock waiting when the bot writes its float isn't asked for, and its row is told");
     shared = FloatFacts.ReadCache(cachePath);
     shared["BOTY"] = new FloatFacts(FloatFacts.DayOf(now), 7_700_000, 9_000_000, double.NaN, botMs);
     FloatFacts.WriteCache(cachePath, shared);
     floats.Want("NEWZ");
-    await floats.IdleAsync();
+    await Tick(FloatSource.BatchAfter);
     var afterFetch = FloatFacts.ReadCache(cachePath);
-    Check(sent.SequenceEqual(new[] { "NEWZ" }) && afterFetch.ContainsKey("BOTY") && afterFetch.ContainsKey("NEWZ"),
+    Check(calls.Count == 1 && calls.Single().Symbols.SequenceEqual(["NEWZ"]) && afterFetch.ContainsKey("BOTY") && afterFetch.ContainsKey("NEWZ"),
         "a fetch here merges with the file, keeping what the bot wrote a moment ago");
-    sent.Clear();
 
+    calls.Clear();
     now = now.AddDays(1);
     floats.Want("GDHG");
     floats.Want("ZQZQX");
-    await floats.IdleAsync();
-    Check(sent.SequenceEqual(new[] { "ZQZQX" }), $"the next day a float found is still kept, and a symbol not found is asked again, which costs nothing ({string.Join(" ", sent)})");
+    await Tick(FloatSource.BatchAfter);
+    Check(calls.Count == 1 && calls.Single().Symbols.SequenceEqual(["ZQZQX"]) && floats.Get("ZQZQX") is { Known: false } zq && zq.Day == FloatFacts.DayOf(now),
+        $"the next day a float found is still kept, and a stock not listed is asked about again ({string.Join(" ", calls.SelectMany(c => c.Symbols))})");
 
-    sent.Clear();
+    calls.Clear();
     now = now.AddDays(5.9);
     floats.Want("GDHG");
-    await floats.IdleAsync();
-    Check(sent.IsEmpty, "a float is kept for a week");
+    await Tick(FloatSource.BatchAfter);
+    Check(calls.IsEmpty, "a float is kept for a week");
     now = now.AddDays(0.2);
     floats.Want("GDHG");
-    await floats.IdleAsync();
-    Check(sent.SequenceEqual(new[] { "GDHG" }), "and fetched again after it");
+    await Tick(FloatSource.BatchAfter);
+    Check(calls.Count == 1 && calls.Single().Symbols.SequenceEqual(["GDHG"]), "and fetched again after it");
 
-    sent.Clear();
-    answers["FAIL"] = (500, "");
-    floats.Want("FAIL");
-    await floats.IdleAsync();
-    floats.Want("FAIL");
-    await floats.IdleAsync();
-    now = now.AddMinutes(11);
-    floats.Want("FAIL");
-    await floats.IdleAsync();
-    Check(sent.Count(s => s == "FAIL") == 2, "a failure waits 10 minutes before asking again");
+    // A likely ADS has its statistics page fetched too, for the short interest that counts the ADSs.
+    calls.Clear();
+    arrived.Clear();
+    statistics["SVRE"] = (500, "");
+    floats.Want("SVRE");
+    floats.Want("STALE");
+    await Tick(FloatSource.BatchAfter);
+    Check(calls.Select(c => $"{c.Capability} {string.Join(",", c.Symbols)}").SequenceEqual(["securities/stock_screener STALE,SVRE", "securities/stock_statistics SVRE"]),
+        $"a stock that may be an ADS counted in ordinary shares (SVRE) has its statistics page fetched too; one whose float is left from before a reverse split doesn't ({string.Join("; ", calls.Select(c => $"{c.Capability} {string.Join(",", c.Symbols)}"))})");
+    Check(floats.Get("STALE")?.Float == 29_519_326 && floats.Get("SVRE") == null && arrived.SequenceEqual(["STALE"]),
+        "when the statistics page fails, the screener's float isn't kept in ordinary shares meanwhile");
+    statistics["SVRE"] = (200, $$$"""{"success":true,"data":{"alexandria":[{"creditsCost":5,"data":{{{Shares("83,560,053,168", "101,814,335,346", "37,917", "1.520%").ToJsonString()}}}}]}}""");
+    calls.Clear();
+    await Tick(TimeSpan.FromMinutes(5));
+    Check(calls.IsEmpty, "it waits 10 minutes");
+    await Tick(TimeSpan.FromMinutes(6));
+    Check(calls.Count == 2 && floats.Get("SVRE") is { Float: > 1_900_000 and < 2_150_000, SharesOut: > 2_400_000 and < 2_600_000 } && arrived.Contains("SVRE"),
+        $"then comes in ADSs, about 2 million ({floats.Get("SVRE")?.Float:#,0} of {floats.Get("SVRE")?.SharesOut:#,0})");
 
-    sent.Clear();
-    answers["BROKE"] = (402, "");
+    calls.Clear();
+    status = 500;
+    floats.Want("FAIL");
+    await Tick(FloatSource.BatchAfter);
+    floats.Want("FAIL");
+    await Tick(TimeSpan.FromMinutes(5));
+    Check(calls.Count == 1, "a failed call isn't made again within 10 minutes, quoted again or not");
+    status = 200;
+    await Tick(TimeSpan.FromMinutes(6));
+    Check(calls.Count == 2 && floats.Get("FAIL") is { Known: true }, "then it is, without the stock being quoted again");
+
+    calls.Clear();
+    status = 402;
     floats.Want("BROKE");
-    await floats.IdleAsync();
+    await Tick(FloatSource.BatchAfter);
+    status = 200;
     floats.Want("TESTB");
-    await floats.IdleAsync();
-    now = now.AddMinutes(61);
-    floats.Want("TESTB");
-    await floats.IdleAsync();
-    Check(sent.SequenceEqual(new[] { "BROKE", "TESTB" }), $"out of credits stops all fetches for an hour ({string.Join(" ", sent)})");
+    await Tick(FloatSource.BatchAfter);
+    await Tick(TimeSpan.FromMinutes(30));
+    Check(calls.Count == 1, "out of credits stops all fetches for an hour");
+    await Tick(TimeSpan.FromMinutes(31));
+    Check(calls.Count == 2 && calls.Last().Symbols.Order().SequenceEqual(["BROKE", "TESTB"]) && floats.Get("BROKE") is { Known: true } && floats.Get("TESTB") is { Known: true },
+        $"then what waited goes in one call, without being quoted again ({string.Join(" ", calls.Last().Symbols)})");
 
-    sent.Clear();
-    answers.TryRemove("BROKE", out _);
-    answers["SLOW"] = (429, "");
+    calls.Clear();
+    status = 429;
     floats.Want("SLOW");
+    await Tick(FloatSource.BatchAfter);
+    status = 200;
     floats.Want("NEXT");
-    await floats.IdleAsync();
-    answers.TryRemove("SLOW", out _);
-    floats.RetryHeld();
-    await floats.IdleAsync();
-    Check(sent.SequenceEqual(new[] { "SLOW" }), $"rate limited: nothing more is sent for a minute ({string.Join(" ", sent)})");
-    now = now.AddMinutes(2);
-    floats.RetryHeld();
-    await floats.IdleAsync();
-    Check(floats.Get("SLOW") is { Known: true } && floats.Get("NEXT") is { Known: true } && floats.Get("BROKE") is { Known: true },
-        $"then what was rate limited or queued behind it is fetched without being quoted again ({string.Join(" ", sent)})");
+    await Tick(FloatSource.BatchAfter);
+    Check(calls.Count == 1, "rate limited: nothing more is sent for a minute");
+    await Tick(TimeSpan.FromMinutes(1));
+    Check(calls.Count == 2 && floats.Get("SLOW") is { Known: true } && floats.Get("NEXT") is { Known: true },
+        "then what was rate limited, or quoted meanwhile, goes in one call");
+
+    calls.Clear();
+    status = 401;
+    floats.Want("KEYX");
+    await Tick(FloatSource.BatchAfter);
+    status = 200;
+    await Tick(TimeSpan.FromMinutes(20));
+    Check(calls.Count == 1, "a refused key stops fetches for 30 minutes");
+    await Tick(TimeSpan.FromMinutes(11));
+    Check(calls.Count == 2 && floats.Get("KEYX") is { Known: true }, "and then they carry on");
+
+    calls.Clear();
+    for (int i = 0; i < 501; i++)
+        floats.Want($"B{i:000}");
+    await Tick(FloatSource.BatchAfter);
+    await Tick(TimeSpan.FromSeconds(5));
+    Check(calls.Count == 2 && calls.First().Symbols.Length == 500 && calls.Last().Symbols.Length == 1,
+        "over 500 waiting go in two calls: the screener gives 500 rows at most");
+
+    calls.Clear();
+    floats.Want("/ESZ6");
+    await Tick(FloatSource.BatchAfter);
+    Check(calls.IsEmpty && floats.Get("/ESZ6") is { Known: false }, "a symbol that isn't a plain ticker isn't sent, so it can't spoil a batch");
+
     var lghl = new FloatFacts("2026-11-19", double.NaN, 46_143, 651_637, ms);
     Check(lghl.Describe() == "no float on stockanalysis.com" && new FloatFacts("2026-11-19", double.NaN, double.NaN, double.NaN, ms).Describe() == "not on stockanalysis.com",
         "a stock the site has without a float (LGHL) says so, apart from one the site hasn't got");

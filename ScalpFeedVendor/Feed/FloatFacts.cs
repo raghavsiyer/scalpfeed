@@ -5,9 +5,10 @@ using System.Text.Json.Nodes;
 namespace ScalpFeedVendor.Feed;
 
 /// <summary>
-/// A stock's float and share count from stockanalysis.com's statistics page, through Firecrawl, as kept in
-/// float-cache.json: one entry per symbol, fetched again after a week (FloatSource). Float NaN means the site
-/// doesn't have the symbol. Nothing here needs the plugin, so the Watchlist's Float column reads the same file.
+/// A stock's float and share count from stockanalysis.com's stock screener, or for a likely ADS its statistics page,
+/// through Firecrawl, as kept in float-cache.json: one entry per symbol, fetched again after a week (FloatSource). Float
+/// NaN means the site doesn't have the symbol. Nothing here needs the plugin, so the Watchlist's Float column reads the
+/// same file.
 /// </summary>
 internal sealed record FloatFacts(string Day, double Float, double SharesOut, double AverageVolume, long FetchedMs)
 {
@@ -120,6 +121,33 @@ internal sealed record FloatFacts(string Day, double Float, double SharesOut, do
         double trading = shortShares / (shortPercent / 100);
         return flt > trading * 3 && outstanding > trading * 3 ? trading / outstanding : 1;
     }
+
+    /// <summary>
+    /// The facts in one stock screener row (Firecrawl's data.alexandria[i].data.rows[j].data, with the float, sharesOut
+    /// and averageVolume columns asked for). They're the statistics page's figures: NVDA's 23,177,890,116, 24,147,000,000
+    /// and 361,705,256.45 on 2026-11-30 against the page's 23,177,890,116, 24,147,000,000 and 361,705,256, and the same
+    /// for every stock fetched both ways that day. A stock without a float on the site has a null one, as on the page.
+    /// Not counted in ADSs: the screener has no short interest count for AdsScale (MaybeOrdinaryShares).
+    /// </summary>
+    public static FloatFacts FromScreener(JsonNode row, string day, long fetchedMs) =>
+        new(day, Value(row?["float"]), Value(row?["sharesOut"]), Math.Round(Value(row?["averageVolume"])), fetchedMs);
+
+    /// <summary>
+    /// Whether a screener row's float and share count may be the ordinary shares behind ADSs, so the statistics page is
+    /// needed for its short interest (AdsScale): both over 3 times the shares the site's market cap is priced on. SVRE on
+    /// 2026-11-30 had 83.56B and 101.81B against 284.6M ($295.9M at $1.04), and was the only one of the 212 stocks then in
+    /// float-cache.json. A float left over from before a reverse split, with the share count right (GDHG's 29.5M of
+    /// 589,088), isn't one. The screener gives short interest as a share of the stock (shortShares) but not as a count,
+    /// and last month's count (shortPriorMonth) against this month's share picked out 14 of the 212, mostly wrongly.
+    /// </summary>
+    public static bool MaybeOrdinaryShares(JsonNode row)
+    {
+        double flt = Value(row?["float"]), outstanding = Value(row?["sharesOut"]);
+        double priced = Value(row?["marketCap"]) / Value(row?["price"]);
+        return flt > 0 && outstanding > 0 && priced > 0 && double.IsFinite(priced) && flt > priced * 3 && outstanding > priced * 3;
+    }
+
+    private static double Value(JsonNode node) => node is JsonValue v && v.TryGetValue(out double d) ? d : double.NaN;
 
     private static double Item(JsonNode statistics, string section, string id)
     {
