@@ -3649,7 +3649,7 @@ void RunMergeReplay(string tapePath, string capturePath)
 // Bars against a stand-in for Gateway, so they take no real requests.
 async Task RunIbkrBars()
 {
-    Check(IbkrClient.AllowedRequests.SetEquals(new[] { 71, 59, 1, 2, 10, 11, 97, 98, 20, 25 }), "the whitelist is exactly the market-data list plus history");
+    Check(IbkrClient.AllowedRequests.SetEquals(new[] { 71, 59, 1, 2, 10, 11, 97, 98, 20, 25, 22, 23 }), "the whitelist is exactly the market-data list plus history and the scanner (22, 23)");
     Check(!IbkrClient.AllowedRequests.Contains(3) && !IbkrClient.AllowedRequests.Contains(4), "order messages (place 3, cancel 4) aren't sendable");
 
     Check(IbkrBars.BarSize(60) == "1 min" && IbkrBars.BarSize(10) == "10 secs" && IbkrBars.BarSize(14400) == null, "bar lengths map to IBKR's names, and unsupported ones to none");
