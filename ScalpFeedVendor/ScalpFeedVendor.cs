@@ -214,9 +214,12 @@ public sealed class ScalpFeedVendor : MultiVendor
 
     /// <summary>
     /// Says the connection has a trade history to ask for (IBKR's fills, kept by IbkrTrader), so panels that ask for
-    /// one, like Account performance, do; Quantower isn't to keep its own copy, as IBKR's is the record.
+    /// one, like Account performance, do. Quantower keeps its own copy (your choice, 2026-11-30), since IB Gateway gives
+    /// only the executions since midnight, so without one every earlier day was gone after a restart. It isn't to reload
+    /// from the server, where a reload could only bring back today and might put that in place of the days kept (what
+    /// the setting does isn't documented; this goes by its name).
     /// </summary>
-    public override TradesHistoryMetadata GetTradesMetadata() => new() { AllowLocalStorage = false };
+    public override TradesHistoryMetadata GetTradesMetadata() => new() { AllowLocalStorage = true, AllowReloadFromServer = false };
 
     public override TradingOperationResult PlaceOrder(PlaceOrderRequestParameters parameters) =>
         this.trading?.PlaceOrder(parameters) ?? TradingOperationResult.CreateError(parameters.RequestId, "not connected");
