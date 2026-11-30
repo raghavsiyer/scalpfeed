@@ -11,9 +11,10 @@ namespace ScalpFeedIndicators;
 /// <param name="Dots">Show each print as a dot at its price.</param>
 /// <param name="FadeMs">How long a dot stays, drifting left as it fades.</param>
 /// <param name="TrailWidth">How far a dot drifts, in pixels.</param>
-/// <param name="RightGap">Pixels kept clear at the chart's right edge, for the depth ladder.</param>
+/// <param name="RightGap">Pixels the list keeps clear at the chart's right edge, for the depth ladder.</param>
+/// <param name="DotsGap">Pixels the dots' trail keeps clear at the right edge: 0 runs it to the edge, over the ladder.</param>
 /// <param name="BigShare">A big print: this part of the last minute's traded shares or more.</param>
-internal sealed record TapeLook(bool List, int Rows, int Corner, bool Dots, long FadeMs, int TrailWidth, int RightGap, double BigShare,
+internal sealed record TapeLook(bool List, int Rows, int Corner, bool Dots, long FadeMs, int TrailWidth, int RightGap, int DotsGap, double BigShare,
     Color Buy, Color Sell, Color Between);
 
 /// <summary>The tape list's corners, as Key Moving Averages' setting stores them.</summary>
@@ -29,7 +30,8 @@ internal static class TapeCorner
 /// The tape on the chart (your request, 2026-11-30), from the chart stock's prints as they arrive (Symbol.NewLast), the
 /// same tape the time and sales panel shows, odd lots and all. The list: the latest prints, newest on top, time, price
 /// and size, green at the ask, red at the bid, grey between, brighter outside the quote, big prints in bold. The dots:
-/// each print at its price, beside the depth ladder, bigger for more shares, drifting left and fading out. A big print
+/// each print at its price, from the chart's right edge over the depth ladder (your choice, the same day; they were left
+/// of it), bigger for more shares, drifting left and fading out. A big print
 /// is a set part of the last minute's traded shares (10% by default), or with no minute to go by yet, the largest
 /// print on screen. Redraws on each print and, while dots are fading, every 150 ms.
 /// </summary>
@@ -157,7 +159,7 @@ internal sealed class TapeView(Indicator owner)
     private void DrawDots(Graphics graphics, IChartWindowCoordinatesConverter converter, Rectangle area, List<TapePrint> recent, long now, double big, TapeLook settings)
     {
         graphics.SmoothingMode = SmoothingMode.AntiAlias;
-        float right = area.Right - settings.RightGap - LargestDot - 2;
+        float right = area.Right - settings.DotsGap - LargestDot - 2;
         for (int i = recent.Count - 1; i >= 0; i--)
         {
             var print = recent[i];
