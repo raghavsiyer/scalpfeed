@@ -916,7 +916,8 @@ internal sealed class TastytradeMarketVendor : Vendor, IFeedSink
         // Quantower's Free version runs no indicators in a Watchlist, so these go in columns that stocks leave
         // empty: the float, in shares, as open interest; RVOL as the previous settlement, where it reads as a plain
         // number; and the day's dollar volume, in millions (Million), as the quote asset volume. Blank when the float is unknown or doubtful (FloatFacts), or there's no average yet (VolumeAverages).
-        if (this.floats?.Get(state.Id) is { Known: true, Doubtful: false } facts)
+        var facts = this.floats?.Get(state.Id);
+        if (facts is { Known: true, Doubtful: false })
             bar.OpenInterest = facts.Float;
 
         double rvol = RelativeVolumeMath.Ratio(state.DayVolume, this.averages?.Get(state.Streamer) ?? double.NaN);
@@ -924,6 +925,14 @@ internal sealed class TastytradeMarketVendor : Vendor, IFeedSink
         {
             bar.PrevSettlementPrice = Math.Round(rvol, 2);
         }
+
+        // Float rotation (your request, 2026-11-29): the day's volume over the float, 1.0 once the whole float has
+        // traded, as the average traded price. That's the one symbol field in Quantower's alert variables that stocks
+        // leave empty and no other column here uses (the Funding rate column showed a number times 100 with 5 decimals).
+        // Blank when the float's unknown or doubtful, as the open interest is (FloatFacts.Rotation).
+        double rotation = FloatFacts.Rotation(facts, state.DayVolume);
+        if (!double.IsNaN(rotation))
+            bar.AverageTradedPrice = FloatFacts.RotationShown(rotation);
 
         if (state.DayTurnover > 0)
             bar.QuoteAssetVolume = Math.Round(state.DayTurnover / Million, 3);

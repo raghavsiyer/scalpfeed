@@ -53,6 +53,27 @@ internal sealed record FloatFacts(string Day, double Float, double SharesOut, do
         : facts.Doubtful ? Shares(facts.Float) + " ?"
         : Shares(facts.Float);
 
+    /// <summary>
+    /// Float rotation: today's volume over the float, so 1.0 once the whole float has traded today. NaN when the float
+    /// is unknown or doubtful, the same as the Float columns, or there's no volume yet. An ADS's float is already in
+    /// the ADSs that trade (AdsScale), as its volume is.
+    /// </summary>
+    public static double Rotation(FloatFacts facts, double dayVolume)
+    {
+        if (facts is not { Known: true, Doubtful: false } || !(dayVolume >= 0))
+            return double.NaN;
+
+        double rotation = dayVolume / facts.Float;
+        return double.IsFinite(rotation) ? rotation : double.NaN;
+    }
+
+    /// <summary>Rotation for the Watchlist: one decimal from 1.0 up (2.3), two under it, so early on 0.04 isn't 0.0.</summary>
+    public static double RotationShown(double rotation)
+    {
+        double hundredths = Math.Round(rotation, 2);
+        return hundredths >= 1 ? Math.Round(rotation, 1) : hundredths;
+    }
+
     public static string Shares(double n) =>
         double.IsNaN(n) ? "n/a"
         : n >= 999_950_000 ? (n / 1e9).ToString("0.00", CultureInfo.InvariantCulture) + "B"

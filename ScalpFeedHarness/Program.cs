@@ -1646,6 +1646,23 @@ async Task RunFloat()
           && FloatFacts.AdsScale(Shares("80,000,000,000", "100,000,000,000", "40", "1.600%")) == 1 && FloatFacts.AdsScale(Shares("n/a", "100,000,000,000", "40,000", "1.600%")) == 1 && FloatFacts.AdsScale(null) == 1,
         "with no short interest to go by, or too little, or no float, nothing is changed");
 
+    // Float rotation: the day's volume over the float, for the Watchlist's Average traded price column.
+    Check(FloatFacts.Rotation(gdhg, 29_519_326) == 1 && Math.Abs(FloatFacts.Rotation(gdhg, 67_894_450) - 2.3) < 1e-6 && FloatFacts.Rotation(gdhg, 0) == 0,
+        "a float that's traded once is 1.0, 67.9M shares on GDHG's 29.5M is 2.3, and no volume yet is 0");
+    Check(FloatFacts.Rotation(ads, 4_600_000) == 2.3, $"an ADS counts against its float in ADSs: 4.6M on 2.0M is 2.3, not {4_600_000 / 80e9:0.00000} on the ordinary shares");
+    var noFloat = new FloatFacts("2026-11-29", double.NaN, 46_143, 651_637, ms);
+    var zeroFloat = new FloatFacts("2026-11-29", 0, 1_000_000, 651_637, ms);
+    var tinyFloat = new FloatFacts("2026-11-29", double.Epsilon, 1_000_000, 0, ms);
+    Check(double.IsNaN(FloatFacts.Rotation(null, 1_000_000)) && double.IsNaN(FloatFacts.Rotation(noFloat, 1_000_000)) && double.IsNaN(FloatFacts.Rotation(zeroFloat, 1_000_000))
+          && double.IsNaN(FloatFacts.Rotation(tinyFloat, 1e300)),
+        "blank, never infinite, before the float's fetched, when the site has none, when it's 0, or when the division overflows");
+    Check(double.IsNaN(FloatFacts.Rotation(fgl, 1_000_000)), "blank when the float's out of date (FGL), as the Float columns are");
+    Check(double.IsNaN(FloatFacts.Rotation(gdhg, double.NaN)) && double.IsNaN(FloatFacts.Rotation(gdhg, -1)), "and blank with no day volume yet");
+    Check(FloatFacts.RotationShown(2.34) == 2.3 && FloatFacts.RotationShown(2.36) == 2.4 && FloatFacts.RotationShown(12.04) == 12.0 && FloatFacts.RotationShown(1.0) == 1.0,
+        $"shown with one decimal from 1.0 up ({FloatFacts.RotationShown(2.34)}, {FloatFacts.RotationShown(2.36)}, {FloatFacts.RotationShown(12.04)})");
+    Check(FloatFacts.RotationShown(0.0437) == 0.04 && FloatFacts.RotationShown(0.5) == 0.5 && FloatFacts.RotationShown(0.996) == 1.0 && FloatFacts.RotationShown(0.994) == 0.99,
+        $"and two under it, so early premarket isn't all 0.0 ({FloatFacts.RotationShown(0.0437)}, {FloatFacts.RotationShown(0.996)}, {FloatFacts.RotationShown(0.994)})");
+
     string dir = Path.Combine(Path.GetTempPath(), "scalpfeed-float-" + Environment.ProcessId);
     Directory.CreateDirectory(dir);
     string cachePath = Path.Combine(dir, "float-cache.json");
