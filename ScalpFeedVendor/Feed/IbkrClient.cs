@@ -321,6 +321,7 @@ internal sealed class IbkrClient
     private readonly Dictionary<string, (DateTime AtUtc, List<BarRow> Bars)> recentBars = new();
 
     private DateTime nextHistoryRequestUtc;
+    private int chartsWaiting;
     private volatile Stream depthAwaited;
     private IIbkrSink sink;
     private CancellationTokenSource stopCts;
@@ -406,16 +407,43 @@ internal sealed class IbkrClient
 
     /// <summary>
     /// Chart bars for one span, oldest first. Empty if IBKR can't supply them right now for any
-    /// reason, because the chart then shows tastytrade's. Requests run one at a time.
+    /// reason, because the chart then shows tastytrade's. Requests run one at a time, and a background
+    /// one (the time-of-day RVOL's) only when no chart's is waiting, so it holds up a chart by one request at most.
     /// </summary>
-    public async Task<IReadOnlyList<BarRow>> LoadBarsAsync(string symbol, string barSize, string duration, string endUtc, CancellationToken ct)
+    public async Task<IReadOnlyList<BarRow>> LoadBarsAsync(string symbol, string barSize, string duration, string endUtc, CancellationToken ct, bool background = false)
     {
         if (this.state != IbkrState.Live)
             return [];
 
         string ibkrSymbol = ToIbkrSymbol(symbol);
         string key = $"{ibkrSymbol}|{barSize}|{duration}|{endUtc}";
-        await this.historyGate.WaitAsync(ct).ConfigureAwait(false);
+        if (background)
+        {
+            // Its turn goes to a chart that started waiting meanwhile.
+            while (true)
+            {
+                while (Volatile.Read(ref this.chartsWaiting) > 0)
+                    await Task.Delay(50, ct).ConfigureAwait(false);
+
+                await this.historyGate.WaitAsync(ct).ConfigureAwait(false);
+                if (Volatile.Read(ref this.chartsWaiting) == 0)
+                    break;
+                this.historyGate.Release();
+            }
+        }
+        else
+        {
+            Interlocked.Increment(ref this.chartsWaiting);
+            try
+            {
+                await this.historyGate.WaitAsync(ct).ConfigureAwait(false);
+            }
+            finally
+            {
+                Interlocked.Decrement(ref this.chartsWaiting);
+            }
+        }
+
         try
         {
             var now = DateTime.UtcNow;

@@ -116,6 +116,18 @@ internal sealed class IbkrBridge : IIbkrSink
         return bars.Where(b => b.TimeMs >= fromMs && b.TimeMs <= toMs).ToList();
     }
 
+    /// <summary>Whether IBKR is answering now, so the time-of-day RVOL's loads aren't tried and logged as failures while it's down.</summary>
+    public bool IsLive => this.client?.State == IbkrState.Live;
+
+    /// <summary>
+    /// The 5-minute bars, all hours, of the last 20 days, for the time-of-day RVOL's 10 sessions (TimeOfDayVolume):
+    /// 20 days cover two holiday weeks. Asked for after any chart's request, never ahead of one.
+    /// </summary>
+    public Task<IReadOnlyList<BarRow>> LoadSessionBarsAsync(string symbol, CancellationToken ct) =>
+        this.client is { } current
+            ? current.LoadBarsAsync(symbol, "5 mins", "20 D", "", ct, background: true)
+            : Task.FromResult<IReadOnlyList<BarRow>>([]);
+
     public void Stop()
     {
         IbkrSession.Detach(this);

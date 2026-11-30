@@ -507,6 +507,8 @@ async Task RunRvol(string[] symbols)
     await averages.IdleAsync();
     Check(asked.Order().SequenceEqual(new[] { "AVGA{=1d}", "AVGB{=1d}" }) && mostLoading == 1, $"each symbol's daily bars are loaded once, one at a time ({string.Join(" ", asked)})");
     Check(averages.Get("AVGA") == 25.5 && told.Order().SequenceEqual(new[] { "AVGA", "AVGB" }), $"the average is kept, and the connection told ({averages.Get("AVGA")})");
+    Check(averages.DayVolume("AVGA", new DateTime(2026, 11, 13)) == 3 && double.IsNaN(averages.DayVolume("AVGA", new DateTime(2026, 11, 16))) && double.IsNaN(averages.DayVolume("NONE", new DateTime(2026, 11, 13))),
+        "each earlier session's volume is kept by date, for the time-of-day RVOL; today's isn't one");
 
     asked.Clear();
     averages.Want("AVGA");
@@ -546,6 +548,8 @@ async Task RunRvol(string[] symbols)
     Check(await WantDown(TimeSpan.FromMinutes(9)) == 2 && await WantDown(TimeSpan.FromMinutes(2)) == 3 && double.IsNaN(averages.Get("DOWNCO")),
         "and after that every 10 minutes");
 
+    await RunTimeOfDayRvol();
+
     if (symbols.Length == 0)
         return;
 
@@ -566,6 +570,79 @@ async Task RunRvol(string[] symbols)
         await loader.IdleAsync();
         Check(loader.Get(symbol).Equals(avg), $"{symbol}: the connection's loader gets the same average from the real bars");
     }
+}
+
+// The time-of-day RVOL against made-up 5-minute bars: 12 earlier weekdays, each with 1,000 shares in IBKR's bars (100
+// in the 4:00 bar, 400 at 9:30, 500 at 12:00) and a whole-market day of 2,000, so each had half its day by 9:35.
+async Task RunTimeOfDayRvol()
+{
+    var eastern = TimeZoneInfo.FindSystemTimeZoneById("Eastern Standard Time");
+    DateTime Et(DateTime day, int h, int m, int s = 0) => TimeZoneInfo.ConvertTimeToUtc(day.Date.AddHours(h).AddMinutes(m).AddSeconds(s), eastern);
+    BarRow Bar(DateTime utc, double volume) => new(new DateTimeOffset(utc, TimeSpan.Zero).ToUnixTimeMilliseconds(), 1, 1, 1, 1, volume, 1);
+    bool Near(double a, double b) => Math.Abs(a - b) < 1e-9;
+
+    var today = new DateTime(2026, 11, 18);
+    var earlier = Enumerable.Range(1, 20).Select(i => today.AddDays(-i)).Where(d => d.DayOfWeek is not (DayOfWeek.Saturday or DayOfWeek.Sunday)).Take(12).ToList();
+    var bars = earlier.SelectMany(d => new[] { Bar(Et(d, 4, 0), 100), Bar(Et(d, 8, 0), 0), Bar(Et(d, 9, 30), 400), Bar(Et(d, 12, 0), 500) })
+        .Append(Bar(Et(today, 4, 0), 1_000_000))
+        .ToList();
+
+    var shapes = RelativeVolumeMath.Shapes(bars.Select(b => (b.TimeMs, b.Volume)), today);
+    Check(shapes.Count == 10 && shapes[0].Day == earlier[0] && shapes[^1].Day == earlier[9], "the shape is of the 10 sessions before today, newest first; today's and older ones are left out");
+    Check(shapes[0].Share[48] == 0 && Near(shapes[0].Share[49], 0.1) && Near(shapes[0].Share[114], 0.1) && Near(shapes[0].Share[115], 0.5) && Near(shapes[0].Share[288], 1),
+        $"each holds the share of its day traded by each 5 minutes: none at 4:00, 0.1 by 4:05 and still at 9:30, 0.5 by 9:35, all by midnight ({shapes[0].Share[115]})");
+
+    double Tod(double volume, DateTime utc, Func<DateTime, double> whole = null) =>
+        RelativeVolumeMath.TimeOfDayRatio(volume, shapes, whole ?? (_ => 2_000), utc);
+    Check(Near(Tod(3_000, Et(today, 9, 35)), 3), $"by 9:35 the sessions had traded half their whole-market day, 1,000, so 3,000 today is 3.0, not 6.0 on IBKR's 500 ({Tod(3_000, Et(today, 9, 35))})");
+    Check(Near(Tod(600, Et(today, 9, 32, 30)), 1), "halfway through the 9:30 bar it counts half of it: 600 by 9:32:30 is 1.0");
+    Check(Near(Tod(4_000, Et(today, 16, 0)), 2) && Near(Tod(4_000, Et(today.AddDays(3), 9, 35)), 2), "after the last bar, and all weekend, it's against the whole day");
+    Check(Near(Tod(3_000, Et(today, 9, 35), d => earlier.IndexOf(d) % 2 == 0 ? 1_000 : 3_000), 3), "each session is scaled by its own day's volume");
+    Check(double.IsNaN(Tod(100, Et(today, 3, 0))) && double.IsNaN(Tod(100, Et(today, 4, 0))) && double.IsNaN(Tod(100, Et(today, 4, 0, 15))) && Near(Tod(100, Et(today, 4, 1)), 2.5),
+        "blank until the sessions had traded 1% of their day by now: not at 3:00, 4:00 or 4:00:15 (0.5%), but at 4:01 (2%, so 100 against 40 is 2.5)");
+    Check(double.IsNaN(Tod(3_000, Et(today, 9, 35), d => d >= earlier[3] ? 2_000 : double.NaN)) && Near(Tod(3_000, Et(today, 9, 35), d => d >= earlier[4] ? 2_000 : double.NaN), 3),
+        "blank with the day's volume for only 4 of the sessions; with 5 it's their average");
+    Check(double.IsNaN(Tod(double.NaN, Et(today, 9, 35))) && double.IsNaN(Tod(-1, Et(today, 9, 35))) && double.IsNaN(RelativeVolumeMath.TimeOfDayRatio(3_000, null, _ => 2_000, Et(today, 9, 35))),
+        "and blank with no volume today, or no shapes yet");
+
+    // The connection's loader of those shapes, with a stand-in for IBKR.
+    var clock = Et(today, 9, 0);
+    var asked = new ConcurrentQueue<string>();
+    var told = new ConcurrentQueue<string>();
+    bool down = false;
+    Task<IReadOnlyList<BarRow>> Load(string symbol, CancellationToken ct)
+    {
+        asked.Enqueue(symbol);
+        return Task.FromResult<IReadOnlyList<BarRow>>(down ? [] : bars);
+    }
+
+    using var loader = new TimeOfDayVolume(Load, told.Enqueue, () => clock);
+    Check(loader.Get("TODA") == null, "no shape before it's loaded");
+    loader.Want("TODA");
+    loader.Want("TODA");
+    await loader.IdleAsync();
+    Check(asked.SequenceEqual(new[] { "TODA" }) && loader.Get("TODA")?.Count == 10 && told.SequenceEqual(new[] { "TODA" }), "each symbol's shape is loaded once and kept, and the connection told");
+    using (var reconnected = new TimeOfDayVolume(Load, null, () => clock))
+    {
+        reconnected.Want("TODA");
+        await reconnected.IdleAsync();
+        Check(asked.Count == 1 && reconnected.Get("TODA")?.Count == 10, "not loaded again the same day, nor after a reconnect");
+    }
+
+    down = true;
+    loader.Want("TODB");
+    await loader.IdleAsync();
+    clock = clock.AddSeconds(30);
+    loader.Want("TODB");
+    await loader.IdleAsync();
+    Check(asked.Count(s => s == "TODB") == 1 && loader.Get("TODB") == null, "with no bars from IBKR there's none, and no new try for a minute");
+
+    down = false;
+    clock = clock.AddDays(1);
+    Check(loader.Get("TODA")?.Count == 10, "yesterday's shape stands in until today's is loaded");
+    loader.Want("TODA");
+    await loader.IdleAsync();
+    Check(asked.Count(s => s == "TODA") == 2, "the next day it's loaded again");
 }
 
 // The reverse splits from Massive, against answers made up here (its terms keep its data out of a public repo), and
@@ -3579,6 +3656,24 @@ async Task RunIbkrBars()
     var waited = await client.LoadBarsAsync("SILENT", "1 min", "7200 S", "", CancellationToken.None);
     await Task.Delay(100);
     Check(waited.Count == 0 && timer.Elapsed < TimeSpan.FromSeconds(12) && gateway.HistoryCancels.Count == 2, $"no answer gives up, cancels, and comes back empty ({timer.Elapsed.TotalSeconds:F1} s)");
+
+    // The time-of-day RVOL's background load waits for any chart's: one is asked for while a chart's request holds
+    // the line, then a second chart's, and the second chart's goes first.
+    gateway.HistoryPolicy["LATER"] = (FakeGateway.Answer.Row, "1793960400\01.5\01.75\01.25\01.625\0100\01.6\01\0", 1);
+    gateway.HistoryPolicy["CHART"] = (FakeGateway.Answer.Row, "1793960400\01.5\01.75\01.25\01.625\0100\01.6\01\0", 1);
+    before = gateway.HistoryRequests.Count;
+    using (var holding = new CancellationTokenSource(800))
+    {
+        var held = client.LoadBarsAsync("SILENT", "1 min", "900 S", "", holding.Token);
+        await Task.Delay(150);
+        var background = client.LoadBarsAsync("LATER", "5 mins", "20 D", "", CancellationToken.None, background: true);
+        await Task.Delay(150);
+        var chart = client.LoadBarsAsync("CHART", "1 min", "600 S", "", CancellationToken.None);
+        await Task.WhenAll(held, background, chart);
+        var order = gateway.HistoryRequests.Skip(before).Select(r => r[17]).ToList();
+        Check(order.SequenceEqual(new[] { "900 S", "600 S", "20 D" }) && background.Result.Count == 1 && chart.Result.Count == 1,
+            $"a background load goes after a chart that asked later, and still gets its bars ({string.Join(", ", order)})");
+    }
 
     var pending = client.LoadBarsAsync("SILENT", "1 min", "1800 S", "", CancellationToken.None);
     await Task.Delay(600);

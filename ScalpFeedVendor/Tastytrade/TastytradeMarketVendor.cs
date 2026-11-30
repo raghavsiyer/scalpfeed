@@ -74,6 +74,7 @@ internal sealed class TastytradeMarketVendor : Vendor, IFeedSink
     private SplitSource splits;
     private OfferingSource offerings;
     private VolumeAverages averages;
+    private TimeOfDayVolume timeOfDay;
     private DateTime nextAveragesUtc;
 
     private readonly ScanList topGainers = new("IBKR Top Gainers", logEachChange: false, new ChartedSymbols());
@@ -206,6 +207,8 @@ internal sealed class TastytradeMarketVendor : Vendor, IFeedSink
             this.splits = new SplitSource();
             this.offerings = new OfferingSource();
             this.averages = new VolumeAverages(this.history.LoadAsync, this.OnAverageArrived);
+            this.timeOfDay = new TimeOfDayVolume(
+                (s, ct) => this.ibkr?.LoadSessionBarsAsync(s, ct) ?? Task.FromResult<IReadOnlyList<BarRow>>([]), this.OnAverageArrived);
 
             return ConnectionResult.CreateSuccess();
         }
@@ -582,7 +585,7 @@ internal sealed class TastytradeMarketVendor : Vendor, IFeedSink
             if (on)
             {
                 this.floats?.Want(id);
-                this.averages?.Want(streamer);
+                this.WantVolumes(streamer);
             }
 
             state.QuoteOn = on;
@@ -914,11 +917,11 @@ internal sealed class TastytradeMarketVendor : Vendor, IFeedSink
         }
 
         // Quantower's Free version runs no indicators in a Watchlist, so these go in columns that stocks leave
-        // empty: the float, in shares, as open interest; RVOL as the previous settlement, where it reads as a plain
-        // number; and the day's dollar volume, in millions (Million), as the quote asset volume. Blank when the float is unknown or doubtful (FloatFacts), or there's no average yet (VolumeAverages).
+        // empty: RVOL as the previous settlement, where it reads as a plain number, and the day's dollar volume, in
+        // millions (Million), as the quote asset volume. Blank when there's no average yet (VolumeAverages). The float
+        // in shares was the open interest until the time-of-day RVOL took that column (2026-11-30); the float shows
+        // in Description and Symbol Info.
         var facts = this.floats?.Get(state.Id);
-        if (facts is { Known: true, Doubtful: false })
-            bar.OpenInterest = facts.Float;
 
         double rvol = RelativeVolumeMath.Ratio(state.DayVolume, this.averages?.Get(state.Streamer) ?? double.NaN);
         if (!double.IsNaN(rvol))
@@ -929,13 +932,24 @@ internal sealed class TastytradeMarketVendor : Vendor, IFeedSink
         // Float rotation (your request, 2026-11-29): the day's volume over the float, 1.0 once the whole float has
         // traded, as the average traded price. That's the one symbol field in Quantower's alert variables that stocks
         // leave empty and no other column here uses (the Funding rate column showed a number times 100 with 5 decimals).
-        // Blank when the float's unknown or doubtful, as the open interest is (FloatFacts.Rotation).
+        // Blank when the float's unknown or doubtful (FloatFacts.Rotation).
         double rotation = FloatFacts.Rotation(facts, state.DayVolume);
         if (!double.IsNaN(rotation))
             bar.AverageTradedPrice = FloatFacts.RotationShown(rotation);
 
         if (state.DayTurnover > 0)
             bar.QuoteAssetVolume = Math.Round(state.DayTurnover / Million, 3);
+
+        // Time-of-day RVOL (your request, 2026-11-29): today's volume over what the last 10 sessions had traded by this
+        // time of day, as the open interest (your choice, 2026-11-30), which Quantower shows as a whole number, so 2.34
+        // reads 2 (seen that day). It was first in the Funding rate column, which shows it times 100 with 5 decimals
+        // (2.34000). Blank until IBKR's bars and the daily bars are both in, and early in premarket
+        // (RelativeVolumeMath.TimeOfDayRatio).
+        var averages = this.averages;
+        double todRvol = RelativeVolumeMath.TimeOfDayRatio(state.DayVolume, this.timeOfDay?.Get(state.Streamer),
+            day => averages?.DayVolume(state.Streamer, day) ?? double.NaN, new DateTime(nowTicks, DateTimeKind.Utc));
+        if (!double.IsNaN(todRvol))
+            bar.OpenInterest = Math.Round(todRvol, 2);
 
         // During a halt, what the depth's Res row shows (your request, 2026-11-17): the reopening auction's price as
         // the mark price and the seconds until the reopening as the mark size, for the IBKR Halts list. Each blank
@@ -1375,22 +1389,29 @@ internal sealed class TastytradeMarketVendor : Vendor, IFeedSink
     }
 
     /// <summary>
-    /// Once a minute, for every symbol on screen: a new Eastern day needs a new average, and a load that failed
-    /// gets another try. One that's already in for today costs a lookup.
+    /// Once a minute, for every symbol on screen: a new Eastern day needs a new average and time-of-day shape, a load
+    /// that failed gets another try, and IBKR may be back. One that's already in for today costs a lookup.
     /// </summary>
     private void WantAverages()
     {
         var now = DateTime.UtcNow;
-        var source = this.averages;
-        if (source == null || now < this.nextAveragesUtc)
+        if (this.averages == null || now < this.nextAveragesUtc)
             return;
         this.nextAveragesUtc = now.AddMinutes(1);
 
         foreach (var state in this.statesByStreamer.Values)
         {
             if (state.QuoteOn)
-                source.Want(state.Streamer);
+                this.WantVolumes(state.Streamer);
         }
+    }
+
+    /// <summary>RVOL's daily average, and the time-of-day RVOL's intraday shape while IBKR is answering.</summary>
+    private void WantVolumes(string streamer)
+    {
+        this.averages?.Want(streamer);
+        if (this.ibkr is { IsLive: true })
+            this.timeOfDay?.Want(streamer);
     }
 
     private void WriteStats(DxLinkLink link)
@@ -1453,6 +1474,8 @@ internal sealed class TastytradeMarketVendor : Vendor, IFeedSink
         this.offerings = null;
         this.averages?.Dispose();
         this.averages = null;
+        this.timeOfDay?.Dispose();
+        this.timeOfDay = null;
 
         var link = this.live;
         this.live = null;
