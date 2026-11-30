@@ -96,6 +96,28 @@ internal static class DepthLadder
     /// </summary>
     public static double Step(double price) => price < 0.10 ? 0.0001 : price < 1 ? 0.001 : 0.01;
 
+    /// <summary>
+    /// Which rows get their size written (your request, 2026-11-30: bars a price step tall were often too thin for it),
+    /// best price first: a row on screen gets one when it's at least labelHeight from the last one written, so numbers
+    /// never overlap however thin the bars, and those nearest the spread always show. ys are the rows' screen heights,
+    /// best price first.
+    /// </summary>
+    public static List<int> Labelled(IReadOnlyList<float> ys, float labelHeight, float top, float bottom)
+    {
+        var picked = new List<int>();
+        float last = float.NaN;
+        for (int i = 0; i < ys.Count; i++)
+        {
+            float y = ys[i];
+            if (y < top || y > bottom || (!float.IsNaN(last) && Math.Abs(y - last) < labelHeight))
+                continue;
+            picked.Add(i);
+            last = y;
+        }
+
+        return picked;
+    }
+
     /// <summary>A row's size as the Market Depth panel reads it: whole hundreds, at least 1.</summary>
     public static double Hundreds(double shares) => Math.Max(1, Math.Floor(shares / SharesPerUnit));
 }

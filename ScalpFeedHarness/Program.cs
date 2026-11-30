@@ -2104,6 +2104,10 @@ void RunDepthLadder()
     Check(DepthLadder.TierPrice([], asks) == 2.58 && double.IsNaN(DepthLadder.FullAt([], [], false, tiers)) && double.IsNaN(DepthLadder.FullAt([], [], true, tiers)),
         "one side only goes by that side; an empty book has no scale, so nothing is drawn");
     Check(DepthLadder.Hundreds(2000) == 20 && DepthLadder.Hundreds(300) == 3 && DepthLadder.Hundreds(85) == 1, "sizes read as the Market Depth panel shows them, in hundreds");
+    var labelled = DepthLadder.Labelled([100f, 103f, 106f, 112f, 113f, 125f, 900f], 12, 0, 600);
+    Check(labelled.SequenceEqual(new[] { 0, 3, 5 }), $"numbers from the best price out, each 12 px from the last written, none off screen ({string.Join(", ", labelled)})");
+    Check(DepthLadder.Labelled([300f, 288f, 276f, 270f], 12, 0, 600).SequenceEqual(new[] { 0, 1, 2 }) && DepthLadder.Labelled([], 12, 0, 600).Count == 0,
+        "upward too, as the asks go; the best one always gets its number");
     Check(DepthLadder.Step(0.0999) == 0.0001 && DepthLadder.Step(0.10) == 0.001 && DepthLadder.Step(0.999) == 0.001 && DepthLadder.Step(1) == 0.01 && DepthLadder.Step(350) == 0.01,
         "every bar is one price step tall, the steps the charts show: $0.0001 under 10 cents, $0.001 to a dollar, a cent from there");
 

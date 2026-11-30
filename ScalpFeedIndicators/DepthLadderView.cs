@@ -202,13 +202,22 @@ internal sealed class DepthLadderView(Indicator owner)
             int alpha = (int)Math.Round(60 + (195 * strength));
             using (var fill = new SolidBrush(Color.FromArgb(alpha, colour)))
                 graphics.FillRectangle(fill, right - width, y - (height / 2), width, height);
+        }
 
-            if (settings.Sizes && height >= 9)
-            {
-                string size = DepthLadder.Hundreds(rows[i].Shares).ToString("#,0");
-                var measured = graphics.MeasureString(size, this.font);
-                graphics.DrawString(size, this.font, text, right - measured.Width - 2, y - (measured.Height / 2));
-            }
+        // The sizes, whatever the bars' height: from the best price out, each with room from the last so none overlap,
+        // on a dark backing so they read over thin bars and candles (DepthLadder.Labelled).
+        if (!settings.Sizes)
+            return;
+
+        float labelHeight = this.font.GetHeight(graphics);
+        using var backing = new SolidBrush(Color.FromArgb(150, 16, 18, 22));
+        foreach (int i in DepthLadder.Labelled(ys, labelHeight, area.Top, area.Bottom))
+        {
+            string size = DepthLadder.Hundreds(rows[i].Shares).ToString("#,0");
+            var measured = graphics.MeasureString(size, this.font);
+            float x = right - measured.Width - 2, top = ys[i] - (measured.Height / 2);
+            graphics.FillRectangle(backing, x, top + 1, measured.Width, measured.Height - 2);
+            graphics.DrawString(size, this.font, text, x, top);
         }
     }
 
