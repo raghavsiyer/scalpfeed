@@ -156,8 +156,8 @@ internal sealed class DepthLadderView(Indicator owner)
                 double middle = DepthLadder.TierPrice(bids, asks);
                 float step = (float)Math.Abs(converter.GetChartY(middle) - converter.GetChartY(middle + DepthLadder.Step(middle)));
                 float height = Math.Clamp(float.IsFinite(step) ? step - 1 : MinRowHeight, MinRowHeight, MaxRowHeight);
-                this.DrawSide(graphics, converter, area, bids, fullAt, settings.Bid, settings, height);
-                this.DrawSide(graphics, converter, area, asks, fullAt, settings.Ask, settings, height);
+                this.DrawSide(graphics, converter, area, bids, fullAt, settings.Bid, settings, height, asks: false);
+                this.DrawSide(graphics, converter, area, asks, fullAt, settings.Ask, settings, height, asks: true);
                 this.shown = true;
             }
             finally
@@ -182,13 +182,19 @@ internal sealed class DepthLadderView(Indicator owner)
         }
     }
 
-    /// <summary>One side's rows: each a bar from the right edge, centred on its price, all the same height.</summary>
-    private void DrawSide(Graphics graphics, IChartWindowCoordinatesConverter converter, Rectangle area, List<DepthLadder.Row> rows, double fullAt, Color colour, DepthLadderLook settings, float height)
+    /// <summary>
+    /// One side's rows: each a bar from the right edge, all the same height, an ask's sitting on its price (its bottom edge
+    /// at the price) and a bid's hanging from it (its top edge at the price), your choice, 2026-11-30, so the two sides
+    /// meet at the spread rather than overlapping it.
+    /// </summary>
+    private void DrawSide(Graphics graphics, IChartWindowCoordinatesConverter converter, Rectangle area, List<DepthLadder.Row> rows, double fullAt, Color colour, DepthLadderLook settings, float height, bool asks)
     {
         if (rows.Count == 0)
             return;
 
-        var ys = rows.Select(r => (float)converter.GetChartY(r.Price)).ToArray();
+        // Each bar's middle: half a bar above an ask's price, half below a bid's.
+        float shift = asks ? -height / 2 : height / 2;
+        var ys = rows.Select(r => (float)converter.GetChartY(r.Price) + shift).ToArray();
         float right = area.Right - 1;
         using var text = new SolidBrush(Color.FromArgb(230, 235, 235, 235));
         for (int i = 0; i < rows.Count; i++)
