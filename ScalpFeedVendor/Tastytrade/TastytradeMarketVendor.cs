@@ -71,6 +71,7 @@ internal sealed class TastytradeMarketVendor : Vendor, IFeedSink
     private const long HeldQuoteFreshMs = 5000;
 
     private FloatSource floats;
+    private CountrySource countries;
     private SplitSource splits;
     private OfferingSource offerings;
     private VolumeAverages averages;
@@ -203,6 +204,7 @@ internal sealed class TastytradeMarketVendor : Vendor, IFeedSink
             this.ibkr = new IbkrBridge(this.TimedPush, this.OnIbkrPrint, this.OnTopGainers, this.OnHalts, s => this.PushDayBarNow(s.Streamer));
             this.ibkr.Start();
             this.floats = new FloatSource(this.OnFloatArrived);
+            this.countries = new CountrySource(this.OnFloatArrived);
             this.splits = new SplitSource();
             this.offerings = new OfferingSource();
             this.averages = new VolumeAverages(this.history.LoadAsync, this.OnAverageArrived);
@@ -393,7 +395,8 @@ internal sealed class TastytradeMarketVendor : Vendor, IFeedSink
             // The float in place of the company's name (your request, 2026-11-19): Description is the one text
             // column the connection fills in a Watchlist, so it reads 3.9M or 661K rather than the open
             // interest column's 660,877. Blank until it's fetched; sent again when it arrives (OnFloatArrived).
-            Description = FloatFacts.Short(this.floats?.Get(info.Symbol)),
+            // Then the company's country, 3.9M CN (your choice, 2026-11-30; CountrySource).
+            Description = CountryFacts.WithCountry(FloatFacts.Short(this.floats?.Get(info.Symbol)), this.countries?.Get(info.Symbol)),
             SymbolType = info.IsEtf ? SymbolType.ETF : SymbolType.Equities,
             ExchangeId = ExchangeId,
             QuotingCurrencyAssetID = Usd,
@@ -421,26 +424,24 @@ internal sealed class TastytradeMarketVendor : Vendor, IFeedSink
         };
     }
 
-    /// <summary>The float in Symbol Info, from what's kept; null until there's something to show.</summary>
+    /// <summary>The float and the company's country in Symbol Info, from what's kept; null until there's something to show.</summary>
     private List<AdditionalInfoItem> FloatInfo(string symbol)
     {
+        var items = new List<AdditionalInfoItem>();
         var facts = this.floats?.Get(symbol);
-        if (facts == null)
-            return null;
+        if (facts != null)
+        {
+            string fetched = $"{DateTimeOffset.FromUnixTimeMilliseconds(facts.FetchedMs).LocalDateTime:MM-dd HH:mm}, stockanalysis.com";
+            items.Add(FloatItem("float", "Float", facts.Describe(), 10));
+            if (facts.Known)
+                items.Add(FloatItem("sharesOut", "Shares outstanding", FloatFacts.Shares(facts.SharesOut), 20));
+            items.Add(FloatItem("floatFetched", "Float fetched", fetched, 30));
+        }
 
-        string fetched = $"{DateTimeOffset.FromUnixTimeMilliseconds(facts.FetchedMs).LocalDateTime:MM-dd HH:mm}, stockanalysis.com";
-        return facts.Known
-            ?
-            [
-                FloatItem("float", "Float", facts.Describe(), 10),
-                FloatItem("sharesOut", "Shares outstanding", FloatFacts.Shares(facts.SharesOut), 20),
-                FloatItem("floatFetched", "Float fetched", fetched, 30),
-            ]
-            :
-            [
-                FloatItem("float", "Float", facts.Describe(), 10),
-                FloatItem("floatFetched", "Float fetched", fetched, 30),
-            ];
+        if (this.countries?.Get(symbol) is { Name: not null } country)
+            items.Add(FloatItem("country", "Country", country.Code == null ? country.Name : $"{country.Name} ({country.Code})", 40));
+
+        return items.Count > 0 ? items : null;
     }
 
     private static AdditionalInfoItem FloatItem(string id, string name, string value, int sortIndex) => new()
@@ -454,7 +455,7 @@ internal sealed class TastytradeMarketVendor : Vendor, IFeedSink
     };
 
     /// <summary>
-    /// Sends the symbol again with its float, from the float fetcher's thread, and its Watchlist row at once.
+    /// Sends the symbol again with its float or country, from the fetcher's thread, and its Watchlist row at once.
     /// Whether Quantower takes in a symbol sent again isn't documented; if it doesn't, Symbol Info shows the float
     /// from the next start.
     /// </summary>
@@ -586,6 +587,7 @@ internal sealed class TastytradeMarketVendor : Vendor, IFeedSink
             if (on)
             {
                 this.floats?.Want(id);
+                this.countries?.Want(id);
                 this.WantVolumes(streamer);
             }
 
@@ -1530,6 +1532,8 @@ internal sealed class TastytradeMarketVendor : Vendor, IFeedSink
         this.ibkr = null;
         this.floats?.Dispose();
         this.floats = null;
+        this.countries?.Dispose();
+        this.countries = null;
         this.splits?.Dispose();
         this.splits = null;
         this.offerings?.Dispose();

@@ -307,15 +307,19 @@ internal sealed class FloatSource : IDisposable
         Log.Info($"[float] {why}. No float fetches for {span.TotalMinutes:0} minutes.");
     }
 
-    private async Task<(int, string)> PostAsync(string key, string json, CancellationToken ct)
+    private Task<(int, string)> PostAsync(string key, string json, CancellationToken ct) => Post(this.http, key, json, ct);
+
+    /// <summary>One POST to Firecrawl's endpoint with the key; the country fetcher (CountrySource) sends the same way.</summary>
+    internal static async Task<(int, string)> Post(HttpClient http, string key, string json, CancellationToken ct)
     {
         using var message = new HttpRequestMessage(HttpMethod.Post, Endpoint) { Content = new StringContent(json, Encoding.UTF8, "application/json") };
         message.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);
-        using var response = await this.http.SendAsync(message, ct).ConfigureAwait(false);
+        using var response = await http.SendAsync(message, ct).ConfigureAwait(false);
         return ((int)response.StatusCode, await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false));
     }
 
-    private static string ReadKeyFile()
+    /// <summary>The key in firecrawl.json, or null.</summary>
+    internal static string ReadKeyFile()
     {
         try
         {

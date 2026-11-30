@@ -257,6 +257,9 @@ switch (args[0])
     case "float":
         await RunFloat();
         break;
+    case "country":
+        await RunCountry();
+        break;
     case "vpoc":
         await RunVpoc();
         break;
@@ -1723,6 +1726,139 @@ void RunMacdV()
 }
 
 // The float from stockanalysis.com through Firecrawl, against canned answers: nothing is sent anywhere.
+// Each stock's country for the Float column (your request, 2026-11-30): the screener's monthly list, then batches.
+async Task RunCountry()
+{
+    Check(CountryCodes.Of("United States") == "US" && CountryCodes.Of("China") == "CN" && CountryCodes.Of("Hong Kong") == "HK" && CountryCodes.Of(" cayman islands ") == "KY"
+        && CountryCodes.Of("British Virgin Islands") == "VG" && CountryCodes.Of("Atlantis") == null && CountryCodes.Of(null) == null && CountryCodes.Of("") == null,
+        "country names as the site writes them to two letters; one it doesn't know, none");
+    Check(CountryFacts.WithCountry("3.9M", new("China", "CN", 0)) == "3.9M CN" && CountryFacts.WithCountry("", new("China", "CN", 0)) == "CN"
+        && CountryFacts.WithCountry("661K", null) == "661K" && CountryFacts.WithCountry("n/a", new(null, null, 0)) == "n/a",
+        "the Float column: float then country, either alone, nothing for no country");
+
+    string dir = Path.Combine(Path.GetTempPath(), "scalpfeed-country-" + Environment.ProcessId);
+    Directory.CreateDirectory(dir);
+    string cachePath = Path.Combine(dir, "country-cache.json");
+    if (File.Exists(cachePath))
+        File.Delete(cachePath);
+
+    var now = new DateTime(2026, 11, 30, 15, 0, 0, DateTimeKind.Utc);
+    string key = "fc-test";
+    var sent = new ConcurrentQueue<JsonNode>();
+    var arrived = new ConcurrentQueue<string>();
+    int status = 200;
+    JsonObject Row(string symbol, string country) => new() { ["symbol"] = symbol, ["data"] = new JsonObject { ["country"] = country } };
+    string Answer(IEnumerable<JsonObject> rows, int? next, IEnumerable<string> missing = null) => new JsonObject
+    {
+        ["data"] = new JsonObject
+        {
+            ["alexandria"] = new JsonArray(new JsonObject
+            {
+                ["creditsCost"] = 5,
+                ["data"] = new JsonObject
+                {
+                    ["rows"] = new JsonArray(rows.Cast<JsonNode>().ToArray()),
+                    ["next_offset"] = next,
+                    ["missing_symbols"] = new JsonArray((missing ?? []).Select(s => (JsonNode)s).ToArray()),
+                },
+            }),
+        },
+    }.ToJsonString();
+    Task<(int, string)> Send(string k, string json, CancellationToken ct)
+    {
+        var options = JsonNode.Parse(json)["alexandria"]["options"];
+        sent.Enqueue(options);
+        if (status != 200)
+            return Task.FromResult((status, "{}"));
+        if (options["symbols"] is JsonArray symbols)
+        {
+            var asked = symbols.Select(s => (string)s).ToList();
+            var known = new Dictionary<string, string> { ["NEWCO"] = "Singapore", ["BRK.B"] = "United States" };
+            var rows = asked.Where(known.ContainsKey).Select(s => Row(s, known[s])).ToList();
+            return Task.FromResult(rows.Count == 0
+                ? (200, """{"data":{"alexandria":[{"creditsCost":5,"error":{"code":"not_found","message":"no listed symbols"}}]}}""")
+                : (200, Answer(rows, null, asked.Where(s => !known.ContainsKey(s)))));
+        }
+
+        return Task.FromResult((int?)options["offset"] == 0
+            ? (200, Answer([Row("AAPL", "United States"), Row("RETO", "China"), Row("CNET", "Hong Kong")], 3))
+            : (200, Answer([Row("TWG", "Hong Kong"), Row("XYZ", "Atlantis"), Row("NOCO", null)], null)));
+    }
+
+    using (var countries = new CountrySource(arrived.Enqueue, cachePath, Send, () => key, () => now, Timeout.InfiniteTimeSpan))
+    {
+        countries.Want("RETO");
+        countries.Want("NEWCO");
+        countries.Want("BRK/B");
+        await countries.TickAsync();
+        Check(sent.Count == 2 && sent.All(o => o["symbols"] == null && (int)o["limit"] == CountrySource.PageSize && (string)o["columns"][0] == "country"),
+            $"first, the whole list of stocks, page by page until there's no next page ({sent.Count} calls)");
+        Check(countries.Get("RETO")?.Code == "CN" && countries.Get("cnet")?.Code == "HK" && countries.Get("TWG")?.Code == "HK" && countries.Get("AAPL")?.Code == "US",
+            "each stock on the list with its country's two letters, whatever the case asked in");
+        Check(countries.Get("XYZ") is { Name: "Atlantis", Code: null, Known: false } && countries.Get("NOCO") is { Name: null, Known: false },
+            "a country with no code known, and a stock with none, show nothing");
+        Check(arrived.SequenceEqual(["RETO"]), $"only the stocks asked about are told, so their rows can show it ({string.Join(", ", arrived)})");
+
+        sent.Clear();
+        await countries.TickAsync();
+        Check(sent.IsEmpty, "the stocks the list hasn't got wait 30 seconds, for others to go with them");
+        now += CountrySource.BatchAfter;
+        await countries.TickAsync();
+        var batch = sent.Single();
+        Check(batch["symbols"].AsArray().Select(s => (string)s).OrderBy(s => s).SequenceEqual(["BRK.B", "NEWCO"]),
+            $"then one batch, by the site's names (BRK.B for BRK/B): {batch["symbols"].ToJsonString()}");
+        Check(countries.Get("NEWCO")?.Code == "SG" && countries.Get("BRK/B")?.Code == "US" && arrived.Contains("NEWCO") && arrived.Contains("BRK/B"),
+            "and their countries come, and their rows are told");
+
+        sent.Clear();
+        countries.Want("GONE");
+        now += CountrySource.BatchAfter;
+        await countries.TickAsync();
+        Check(sent.Count == 1 && countries.Get("GONE") is { Name: null, Known: false }, "a stock the screener doesn't list is kept as having no country");
+        sent.Clear();
+        countries.Want("GONE");
+        now += CountrySource.BatchAfter;
+        await countries.TickAsync();
+        Check(sent.IsEmpty, "and isn't asked about again within the week");
+        now += CountrySource.AskAgainAfter;
+        countries.Want("GONE");
+        now += CountrySource.BatchAfter;
+        await countries.TickAsync();
+        Check(sent.Count == 1, "after a week it is");
+
+        sent.Clear();
+        now += CountrySource.RefreshEvery;
+        status = 402;
+        await countries.TickAsync();
+        Check(sent.Count == 1, "a month on, the list is asked for again");
+        sent.Clear();
+        await countries.TickAsync();
+        Check(sent.IsEmpty, "out of credits: nothing is asked for until the pause is over");
+        status = 200;
+        now += TimeSpan.FromHours(1);
+        await countries.TickAsync();
+        Check(sent.Count == 2, "and then the list comes");
+    }
+
+    sent.Clear();
+    using (var reopened = new CountrySource(null, cachePath, Send, () => key, () => now, Timeout.InfiniteTimeSpan))
+    {
+        reopened.Want("RETO");
+        await reopened.TickAsync();
+        Check(reopened.Get("RETO")?.Code == "CN" && reopened.Get("NEWCO")?.Code == "SG" && sent.IsEmpty, "the cache file reads back, so a restart asks for nothing");
+    }
+
+    sent.Clear();
+    string nokeyPath = Path.Combine(dir, "nokey.json");
+    using (var nokey = new CountrySource(null, nokeyPath, Send, () => null, () => now, Timeout.InfiniteTimeSpan))
+    {
+        await nokey.TickAsync();
+        Check(sent.IsEmpty && nokey.Get("RETO") == null, "no Firecrawl key: nothing is asked for");
+    }
+
+    Directory.Delete(dir, true);
+}
+
 async Task RunFloat()
 {
     // Trimmed from Firecrawl's answers on 2026-11-16.
