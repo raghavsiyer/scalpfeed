@@ -63,6 +63,7 @@ internal sealed class IbkrBridge : IIbkrSink
     private readonly List<IbkrDepthRow> asksWithBand = new();
     private readonly List<IbkrDepthRow> bidsWithRes = new();
     private readonly List<IbkrDepthRow> asksWithRes = new();
+    private readonly Dictionary<string, double> venueBest = new(StringComparer.Ordinal);
 
     private IbkrClient client;
     private DateTime notLiveSinceUtc;
@@ -508,8 +509,8 @@ internal sealed class IbkrBridge : IIbkrSink
                 asks = this.WithMarkerRow(asks, state.ResPrice, size, ResVenue, false, this.asksWithRes);
         }
 
-        Fill(book.Bids, bids, QuotePriceType.Bid, this.bidIds, state.Id, now, bestBid, state.IbkrBid);
-        Fill(book.Asks, asks, QuotePriceType.Ask, this.askIds, state.Id, now, bestAsk, state.IbkrAsk);
+        Fill(book.Bids, bids, QuotePriceType.Bid, this.bidIds, state.Id, now, bestBid, state.IbkrBid, this.venueBest);
+        Fill(book.Asks, asks, QuotePriceType.Ask, this.askIds, state.Id, now, bestAsk, state.IbkrAsk, this.venueBest);
         this.push(book);
     }
 
@@ -552,8 +553,13 @@ internal sealed class IbkrBridge : IIbkrSink
                  (band.Exact ? "" : ", picked up mid-session so it can be off by up to 1%"));
     }
 
-    private static void Fill(List<Level2Quote> target, List<IbkrDepthRow> rows, QuotePriceType side, string[] ids, string symbolId, DateTime now, double bestInBook, double quoted)
+    /// <param name="venueBest">Scratch space, filled here with each venue's own best price on this side, whose row shows at any size.</param>
+    private static void Fill(List<Level2Quote> target, List<IbkrDepthRow> rows, QuotePriceType side, string[] ids, string symbolId, DateTime now, double bestInBook, double quoted,
+        Dictionary<string, double> venueBest)
     {
+        bool bids = side == QuotePriceType.Bid;
+        DepthSizes.VenueBests(rows, bids, venueBest);
+
         // Several venues can sit at one price, so a row's position is its identity, not its price.
         foreach (var row in rows)
         {
@@ -563,7 +569,8 @@ internal sealed class IbkrBridge : IIbkrSink
             // The Limit and Res rows are marks, not orders, so they show however far off they are.
             bool res = row.Venue == ResVenue;
             if (res || LuldBand.IsLabel(row.Venue)
-                || (DepthSizes.InRange(row.Price, bestInBook, quoted, side == QuotePriceType.Bid) && DepthSizes.Shows(row.Size, row.Price, bestInBook, quoted, row.Venue)))
+                || (DepthSizes.InRange(row.Price, bestInBook, quoted, bids)
+                    && DepthSizes.Shows(row.Size, row.Price, bestInBook, quoted, row.Venue, venueBest.GetValueOrDefault(row.Venue ?? "", double.NaN))))
             {
                 // The Res row's size is already what it should read. A Limit row's 100 shares read 1.
                 double size = res ? row.Size : DepthSizes.ToHundreds(row.Size);

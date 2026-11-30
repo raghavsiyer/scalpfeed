@@ -164,6 +164,16 @@ switch (args[0])
         Check(DepthSizes.Shows(300, 2.57, 2.57, 2.57, "NSDQ") && DepthSizes.Shows(300, 2.56, 2.57, 2.56, "NSDQ"), "Nasdaq's rows at the best price, book's or quote's, show at any size");
         Check(DepthSizes.Shows(200, 2.55, 2.57, 2.57, "TSSM") && DepthSizes.Shows(200, 2.55, 2.57, 2.57, "BATS") && !DepthSizes.Shows(100, 2.55, 2.57, 2.57, "MLCO"),
             "market makers and other venues keep the 100-share line");
+        Check(DepthSizes.Shows(200, 2.55, 2.57, 2.57, "NSDQ", 2.55) && !DepthSizes.Shows(500, 2.54, 2.57, 2.57, "NSDQ", 2.55),
+            "Nasdaq's own top row shows at any size behind the best price (your choice, 11-30); its rows behind that keep the 500-share line");
+        Check(DepthSizes.Shows(100, 2.50, 2.57, 2.57, "MLCO", 2.50) && DepthSizes.Shows(85, 2.56, 2.57, 2.57, "ARCA", 2.56) && !DepthSizes.Shows(100, 2.55, 2.57, 2.57, "ARCA", 2.56),
+            "so does every venue's and market maker's top row; the rows behind it keep the 100-share line");
+        Check(!DepthSizes.Shows(0, 2.55, 2.57, 2.57, "NSDQ", 2.55), "an empty top row still doesn't show");
+        var tops = new Dictionary<string, double>();
+        DepthSizes.VenueBests([new IbkrDepthRow(2.57, 300, "ARCA"), new IbkrDepthRow(2.56, 200, "NSDQ"), new IbkrDepthRow(2.55, 600, "NSDQ"), new IbkrDepthRow(2.58, 0, "NSDQ"), new IbkrDepthRow(2.54, 100, "MLCO")], true, tops);
+        Check(tops.Count == 3 && tops["NSDQ"] == 2.56 && tops["ARCA"] == 2.57 && tops["MLCO"] == 2.54, $"each venue's top bid is its highest with shares; an empty row doesn't count ({string.Join(", ", tops)})");
+        DepthSizes.VenueBests([new IbkrDepthRow(2.60, 100, "NSDQ"), new IbkrDepthRow(2.59, 400, "NSDQ"), new IbkrDepthRow(2.61, 100, null)], false, tops);
+        Check(tops.Count == 2 && tops["NSDQ"] == 2.59 && tops[""] == 2.61, "and its top ask its lowest, starting afresh; a row with no venue counts as one venue");
         Check(DepthSizes.InRange(1.80, 2.00, 2.00, true) && !DepthSizes.InRange(1.79, 2.00, 2.00, true), "a bid exactly 10% under the best bid shows, and one past it doesn't");
         Check(DepthSizes.InRange(2.20, 2.00, 2.00, false) && !DepthSizes.InRange(2.21, 2.00, 2.00, false), "an ask exactly 10% over the best ask shows, and one past it doesn't");
         Check(DepthSizes.InRange(0.2322, 0.2580, 0.2580, true) && !DepthSizes.InRange(0.2321, 0.2580, 0.2580, true) && DepthSizes.InRange(0.2838, 0.2580, 0.2580, false) && !DepthSizes.InRange(0.2839, 0.2580, 0.2580, false), "the same in $0.0001 steps");

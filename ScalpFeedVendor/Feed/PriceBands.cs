@@ -5,7 +5,9 @@ namespace ScalpFeedVendor.Feed;
 /// shows as 28, and with rows of 100 shares or fewer left out unless they're at the best price, because
 /// hiding those would show a wrong spread. Nasdaq's own rows (venue NSDQ) behind the best price are left
 /// out up to 500 shares, 5 lots (your choice, 2026-11-18); its market makers (TSSM, MLCO and so on) keep
-/// the 100. Orders over 10% from their own side's best price are left out too (your request, 2026-11-24).
+/// the 100. Each venue's own best bid and ask, its top row, shows at any size, so only rows behind it can be
+/// left out (your choice, 2026-11-30: NSDQ's best went missing whenever another venue had a better price).
+/// Orders over 10% from their own side's best price are left out too (your request, 2026-11-24), top rows included.
 /// Only depth rows use this. The quote, tape and bars are unaffected.
 /// </summary>
 internal static class DepthSizes
@@ -21,8 +23,10 @@ internal static class DepthSizes
     /// <param name="bestInBook">This side's best price among the depth rows.</param>
     /// <param name="quoted">This side's price on IBKR's quote, which can differ from the book for a moment.</param>
     /// <param name="venue">The row's venue, which sets how many shares behind the best price are left out.</param>
-    public static bool Shows(double shares, double price, double bestInBook, double quoted, string venue = null) =>
-        shares > 0 && (shares > MostHidden(venue) || Math.Abs(price - bestInBook) < SamePrice || Math.Abs(price - quoted) < SamePrice);
+    /// <param name="venueBest">The venue's own best price on this side, whose row shows at any size; NaN for none.</param>
+    public static bool Shows(double shares, double price, double bestInBook, double quoted, string venue = null, double venueBest = double.NaN) =>
+        shares > 0 && (shares > MostHidden(venue) || Math.Abs(price - bestInBook) < SamePrice || Math.Abs(price - quoted) < SamePrice
+            || Math.Abs(price - venueBest) < SamePrice);
 
     /// <summary>
     /// Whether a row is within 10% of its side's best price in the book: a bid no further below the best bid, an ask no
@@ -38,6 +42,18 @@ internal static class DepthSizes
 
     /// <summary>A shown row reads at least 1, since 85 shares at the best price mustn't read as nothing there.</summary>
     public static double ToHundreds(double shares) => Math.Max(1, Math.Floor(shares / 100));
+
+    /// <summary>Each venue's own best price on one side, its top row, into <paramref name="into"/> (cleared first). Empty rows don't count; no venue is "".</summary>
+    public static void VenueBests(List<IbkrDepthRow> rows, bool bids, Dictionary<string, double> into)
+    {
+        into.Clear();
+        foreach (var row in rows)
+        {
+            string venue = row.Venue ?? "";
+            if (row.Size > 0 && (!into.TryGetValue(venue, out double best) || (bids ? row.Price > best : row.Price < best)))
+                into[venue] = row.Price;
+        }
+    }
 
     public static double Best(List<IbkrDepthRow> rows, bool bids)
     {
