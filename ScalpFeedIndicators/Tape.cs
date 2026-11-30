@@ -10,6 +10,93 @@ internal enum TapeSide
     AboveAsk = 2,
 }
 
+/// <summary>
+/// A baseline for how big the stock's prints usually are (your choice, 2026-11-30): its round-lot prints of the last 30
+/// minutes, from which the size at the top so many per cent is a big print for this stock, whatever its price and however
+/// busy the last minute was. Odd lots are left out, or the spam of tiny prints on sub-dollar stocks would make every round
+/// lot look big. Keeps at most Capacity prints, the newest. Works out the percentile at most once a second. Locks for
+/// itself: prints come on the feed's thread, paints on the chart's.
+/// </summary>
+internal sealed class PrintBaseline
+{
+    public const long WindowMs = 30 * 60_000;
+    public const double RoundLot = 100;
+    public const int Fewest = 50;
+    public const int Capacity = 50_000;
+    private const long RecomputeMs = 1_000;
+
+    private readonly object gate = new();
+    private readonly Queue<(long Ms, double Shares)> prints = new();
+    private double cachedShare = double.NaN;
+    private double cachedTop = double.NaN;
+    private long cachedAtMs = long.MinValue;
+
+    public int Count
+    {
+        get
+        {
+            lock (this.gate)
+                return this.prints.Count;
+        }
+    }
+
+    /// <summary>A print, if it's a round lot.</summary>
+    public void Add(long nowMs, double shares)
+    {
+        if (!(shares >= RoundLot))
+            return;
+
+        lock (this.gate)
+        {
+            this.prints.Enqueue((nowMs, shares));
+            while (this.prints.Count > Capacity)
+                this.prints.Dequeue();
+        }
+    }
+
+    public void Clear()
+    {
+        lock (this.gate)
+        {
+            this.prints.Clear();
+            this.cachedAtMs = long.MinValue;
+        }
+    }
+
+    /// <summary>
+    /// The size at the top share of the last 30 minutes' round-lot prints (0.01 is the top 1%): a print this big or
+    /// bigger is among the stock's biggest. NaN with under Fewest prints to go by.
+    /// </summary>
+    public double Top(long nowMs, double share)
+    {
+        lock (this.gate)
+        {
+            long cutoff = nowMs - WindowMs;
+            while (this.prints.Count > 0 && this.prints.Peek().Ms <= cutoff)
+                this.prints.Dequeue();
+
+            if (share == this.cachedShare && nowMs - this.cachedAtMs < RecomputeMs && this.cachedAtMs != long.MinValue)
+                return this.cachedTop;
+
+            double top = double.NaN;
+            if (this.prints.Count >= Fewest)
+            {
+                var sizes = this.prints.Select(p => p.Shares).ToArray();
+                Array.Sort(sizes);
+                // Nearest rank: the top 1% of 100 prints is the 99th smallest. A hair off the product so 0.99 x 100,
+                // which in doubles may come out a whisker over 99, doesn't round up a rank.
+                int at = Math.Clamp((int)Math.Ceiling(((1 - Math.Clamp(share, 0, 1)) * sizes.Length) - 1e-9) - 1, 0, sizes.Length - 1);
+                top = sizes[at];
+            }
+
+            this.cachedShare = share;
+            this.cachedTop = top;
+            this.cachedAtMs = nowMs;
+            return top;
+        }
+    }
+}
+
 /// <param name="Ms">When it arrived, Environment.TickCount64, for its age.</param>
 /// <param name="Local">Its exchange time in the PC's time zone, for the list.</param>
 internal readonly record struct TapePrint(long Ms, DateTime Local, double Price, double Size, TapeSide Side);

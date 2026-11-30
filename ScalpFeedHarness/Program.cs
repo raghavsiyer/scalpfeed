@@ -2073,6 +2073,32 @@ void RunTape()
     Check(Tape.TrailX(500, 80, 0, 5_000) == 500 && Tape.TrailX(500, 80, 2_500, 5_000) == 460 && Tape.TrailX(500, 80, 5_000, 5_000) == 420,
         "a dot drifts left across its trail as it fades");
     Check(Tape.IsBig(1_000, 1_000) && !Tape.IsBig(999, 1_000) && !Tape.IsBig(5_000, double.NaN), "big at the threshold or more; nothing is big without one");
+
+    // The stock's baseline (PrintBaseline): its round-lot prints of the last 30 minutes, and the size at the top share.
+    var baseline = new PrintBaseline();
+    baseline.Add(0, 99);
+    baseline.Add(0, 0);
+    baseline.Add(0, double.NaN);
+    Check(baseline.Count == 0, "odd lots and empty prints are left out");
+    for (int i = 1; i <= PrintBaseline.Fewest - 1; i++)
+        baseline.Add(i, 100 * i);
+    Check(double.IsNaN(baseline.Top(1_000, 0.01)), $"under {PrintBaseline.Fewest} round-lot prints: nothing to go by");
+    for (int i = PrintBaseline.Fewest; i <= 100; i++)
+        baseline.Add(i, 100 * i);
+    double top1 = baseline.Top(3_000, 0.01), top10 = baseline.Top(3_000, 0.10), top50 = baseline.Top(3_000, 0.5);
+    Check(top1 == 9_900 && top10 == 9_000 && top50 == 5_000,
+        $"100 prints of 100 to 10,000 shares: the top 1% at 9,900, the top 10% at 9,000, half at 5,000 ({top1}, {top10}, {top50})");
+    baseline.Add(3_100, 1_000_000);
+    Check(baseline.Top(3_500, 0.5) == 5_000, "worked out at most once a second: a print a moment later counts from the next second");
+    Check(baseline.Top(4_100, 0.5) == 5_100, $"then it does: 101 prints, half now at the 51st smallest ({baseline.Top(4_100, 0.5)})");
+    Check(baseline.Top(4_100, 0.01) == 10_000, $"and the top 1% at the 100th ({baseline.Top(4_100, 0.01)})");
+    double expired = baseline.Top(PrintBaseline.WindowMs + 100, 0.01);
+    Check(baseline.Count == 1 && double.IsNaN(expired), $"prints over 30 minutes old drop out, leaving too few to go by ({baseline.Count})");
+    for (int i = 0; i < PrintBaseline.Capacity + 10; i++)
+        baseline.Add(PrintBaseline.WindowMs + 200, 100);
+    Check(baseline.Count == PrintBaseline.Capacity, $"it keeps at most {PrintBaseline.Capacity:#,0}, the newest");
+    baseline.Clear();
+    Check(baseline.Count == 0 && double.IsNaN(baseline.Top(PrintBaseline.WindowMs + 300, 0.01)), "cleared for a new stock");
 }
 
 // The depth ladder's numbers (DepthLadder): rows by price without the marker rows, one scale for both sides.

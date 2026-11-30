@@ -13,9 +13,18 @@ namespace ScalpFeedIndicators;
 /// <param name="TrailWidth">How far a dot drifts, in pixels.</param>
 /// <param name="RightGap">Pixels the list keeps clear at the chart's right edge, for the depth ladder.</param>
 /// <param name="DotsGapPercent">How far from the chart's right edge the dots' trail ends, in % of the chart's width.</param>
-/// <param name="BigShare">A big print: this part of the last minute's traded shares or more.</param>
-internal sealed record TapeLook(bool List, int Rows, int Corner, bool Dots, long FadeMs, int TrailWidth, int RightGap, double DotsGapPercent, double BigShare,
-    Color Buy, Color Sell, Color Between);
+/// <param name="BigBy">What a big print is measured against: TapeBig.</param>
+/// <param name="TopShare">With TapeBig.Stock, a big print is the stock's top this share of its prints (0.01 the top 1%).</param>
+/// <param name="BigShare">With TapeBig.MinuteVolume, or until the stock has prints enough, a big print is this part of the last minute's traded shares or more.</param>
+internal sealed record TapeLook(bool List, int Rows, int Corner, bool Dots, long FadeMs, int TrailWidth, int RightGap, double DotsGapPercent,
+    int BigBy, double TopShare, double BigShare, Color Buy, Color Sell, Color Between);
+
+/// <summary>What the tape's big print is measured against, as Key Moving Averages' setting stores it.</summary>
+internal static class TapeBig
+{
+    public const int Stock = 0;
+    public const int MinuteVolume = 1;
+}
 
 /// <summary>The tape list's corners, as Key Moving Averages' setting stores them.</summary>
 internal static class TapeCorner
@@ -32,9 +41,12 @@ internal static class TapeCorner
 /// and size, green at the ask, red at the bid, grey between, brighter outside the quote, big prints in bold. The dots:
 /// each print at its price, its trail ending 5% of the chart's width in from the right edge, over the depth ladder (your
 /// choice, the same day, after left of the ladder and then the very edge), bigger for more shares, drifting left and
-/// fading out. A big print
-/// is a set part of the last minute's traded shares (10% by default), or with no minute to go by yet, the largest
-/// print on screen. Redraws on each print and, while dots are fading, every 150 ms.
+/// fading out. A big print, the largest dot and a bold row, is by default one among the stock's biggest: the size at
+/// the top 1% of its round-lot prints in the last 30 minutes (PrintBaseline; your choice, 2026-11-30), so a dot shows
+/// how unusual a print is for this stock rather than how it compares with the last minute, which on a busy minute made
+/// everything small and on a quiet one everything big. Until the chart has seen 50 round-lot prints, and with the
+/// setting switched, it's a set part of the last minute's traded shares (10% by default); with no minute to go by yet,
+/// the largest print on screen. Redraws on each print and, while dots are fading, every 150 ms.
 /// </summary>
 internal sealed class TapeView(Indicator owner)
 {
@@ -44,6 +56,7 @@ internal sealed class TapeView(Indicator owner)
 
     private readonly Tape tape = new();
     private readonly RollingVolume minute = new();
+    private readonly PrintBaseline baseline = new();
     private readonly Font font = new("Consolas", 8f);
     private readonly Font bold = new("Consolas", 8f, FontStyle.Bold);
     private Symbol symbol;
@@ -59,6 +72,7 @@ internal sealed class TapeView(Indicator owner)
         this.look = settings;
         this.symbol = chartSymbol;
         this.tape.Clear();
+        this.baseline.Clear();
         if (chartSymbol == null)
             return;
 
@@ -86,6 +100,7 @@ internal sealed class TapeView(Indicator owner)
         var side = Tape.SideOf(last.AggressorFlag == AggressorFlag.Buy, last.AggressorFlag == AggressorFlag.Sell, last.Buyer);
         this.tape.Add(new TapePrint(now, last.Time.ToLocalTime(), last.Price, last.Size, side));
         this.minute.Add(now, last.Size);
+        this.baseline.Add(now, last.Size);
         Interlocked.Exchange(ref this.lastPrintMs, now);
         this.dirty = true;
     }
@@ -127,8 +142,14 @@ internal sealed class TapeView(Indicator owner)
                 return;
 
             double minuteShares = this.minute.PerMinute(now);
-            double big = minuteShares > 0 ? minuteShares * settings.BigShare
-                : recent.Concat(rows).Select(p => p.Size).DefaultIfEmpty(0).Max();
+            double stockTop = settings.BigBy == TapeBig.Stock ? this.baseline.Top(now, settings.TopShare) : double.NaN;
+            string by = stockTop > 0 ? "stock" : minuteShares > 0 ? "minute" : "screen";
+            double big = by switch
+            {
+                "stock" => stockTop,
+                "minute" => minuteShares * settings.BigShare,
+                _ => recent.Concat(rows).Select(p => p.Size).DefaultIfEmpty(0).Max(),
+            };
 
             Rectangle area = window.ClientRectangle;
             var state = graphics.Save();
@@ -145,9 +166,14 @@ internal sealed class TapeView(Indicator owner)
                 graphics.Restore(state);
             }
 
-            this.LogOnce($"{stock.Name} {settings.List} {settings.Dots} {minuteShares > 0}",
-                () => $"Tape on chart {stock.Name}: list {(settings.List ? $"{settings.Rows} rows" : "off")}, dots {(settings.Dots ? $"{settings.FadeMs / 1000.0:0.#} s" : "off")}, " +
-                      (minuteShares > 0 ? $"big at {big:#,0} shares ({settings.BigShare:0.##} x the last minute's {minuteShares:#,0})" : $"big at the largest print on screen, {big:#,0}"));
+            this.LogOnce($"{stock.Name} {settings.List} {settings.Dots} {by}",
+                () => $"Tape on chart {stock.Name}: list {(settings.List ? $"{settings.Rows} rows" : "off")}, dots {(settings.Dots ? $"{settings.FadeMs / 1000.0:0.#} s" : "off")}, big at {big:#,0} shares (" + (by switch
+                {
+                    "stock" => $"the stock's top {settings.TopShare * 100:0.##}% of its {this.baseline.Count:#,0} round-lot prints in the last 30 min",
+                    "minute" => $"{settings.BigShare:0.##} x the last minute's {minuteShares:#,0}"
+                        + (settings.BigBy == TapeBig.Stock ? $", until the stock has {PrintBaseline.Fewest} round-lot prints, {this.baseline.Count} so far" : ""),
+                    _ => "the largest print on screen",
+                }) + ")");
         }
         catch (Exception ex)
         {

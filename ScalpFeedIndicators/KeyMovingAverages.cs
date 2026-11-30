@@ -313,6 +313,18 @@ public sealed class KeyMovingAverages : Indicator
     [InputParameter("Tape big print at (share of the last minute's volume)", 156, 0.01, 5, 0.01, 2)]
     public double TapeBigShare = 0.1;
 
+    // A big print by how unusual it is for the stock (your choice, 2026-11-30): its top 1% of round-lot prints in the
+    // last 30 minutes. The minute's-volume rule above is still there to pick, and stands in until there are 50 prints.
+    [InputParameter("Tape big print by", 161, variants: new object[]
+    {
+        "The stock's biggest prints (last 30 min)", ScalpFeedIndicators.TapeBig.Stock,
+        "Share of the last minute's volume", ScalpFeedIndicators.TapeBig.MinuteVolume,
+    })]
+    public int TapeBigBy = ScalpFeedIndicators.TapeBig.Stock;
+
+    [InputParameter("Tape big print: the stock's top (% of its prints)", 162, 0.1, 50, 0.1, 1)]
+    public double TapeBigTopPercent = 1;
+
     [InputParameter("Tape buy colour (at or above the ask)", 157)]
     public Color TapeBuy = Color.FromArgb(46, 204, 113);
 
@@ -537,6 +549,8 @@ public sealed class KeyMovingAverages : Indicator
                 Math.Max(0, this.TapeTrailWidth),
                 this.ShowDepthLadder ? Math.Max(20, this.DepthLadderWidth) : 0,
                 Math.Clamp(this.TapeDotsGapPercent, 0, 90),
+                this.TapeBigBy,
+                Math.Clamp(this.TapeBigTopPercent, 0.1, 50) / 100,
                 Math.Max(0.01, this.TapeBigShare),
                 this.TapeBuy,
                 this.TapeSell,
