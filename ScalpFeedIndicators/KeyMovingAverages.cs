@@ -271,6 +271,14 @@ public sealed class KeyMovingAverages : Indicator
 
     // The tape on the chart (TapeView, your request, 2026-11-30): a time and sales list and each print as a dot at its
     // price, each with its own switch.
+    // On 10-second charts only by default (your choice, 2026-11-30).
+    [InputParameter("Tape shows on", 149, variants: new object[]
+    {
+        "10-second charts", TapeOnTenSeconds,
+        "Every chart", TapeOnEveryChart,
+    })]
+    public int TapeCharts = TapeOnTenSeconds;
+
     [InputParameter("Tape: time and sales list", 150)]
     public bool ShowTapeList = true;
 
@@ -314,6 +322,9 @@ public sealed class KeyMovingAverages : Indicator
     [InputParameter("Tape colour between the bid and ask", 159)]
     public Color TapeBetween = Color.FromArgb(150, 150, 150);
 
+    private const int TapeOnTenSeconds = 0;
+    private const int TapeOnEveryChart = 1;
+
     private const int DepthLadderLargest = ScalpFeedIndicators.DepthLadderScale.Largest;
     private const int DepthLadderTiers = ScalpFeedIndicators.DepthLadderScale.Tiers;
     private const int DepthLadderMinuteVolume = ScalpFeedIndicators.DepthLadderScale.MinuteVolume;
@@ -334,6 +345,7 @@ public sealed class KeyMovingAverages : Indicator
     private FixedRangeView fixedRanges;
     private DepthLadderView depthLadder;
     private TapeView tapeView;
+    private bool showTape;
     private Indicator macdVBuiltIn;
     private bool showMacdV;
 
@@ -509,7 +521,11 @@ public sealed class KeyMovingAverages : Indicator
             shown.Add("depth ladder");
         }
 
-        if (this.ShowTapeList || this.ShowTapeDots)
+        this.showTape = (this.ShowTapeList || this.ShowTapeDots)
+            && (this.TapeCharts == TapeOnEveryChart
+                || (this.HistoricalData?.Aggregation is HistoryAggregationTime tenSeconds
+                    && tenSeconds.Period.BasePeriod == BasePeriod.Second && tenSeconds.Period.PeriodMultiplier == 10));
+        if (this.showTape)
         {
             this.tapeView ??= new TapeView(this);
             this.tapeView.Start(this.Symbol, new TapeLook(
@@ -548,7 +564,7 @@ public sealed class KeyMovingAverages : Indicator
             this.rollingCandle?.Paint(args);
         if (this.ShowDepthLadder)
             this.depthLadder?.Paint(args);
-        if (this.ShowTapeList || this.ShowTapeDots)
+        if (this.showTape)
             this.tapeView?.Paint(args);
     }
 
