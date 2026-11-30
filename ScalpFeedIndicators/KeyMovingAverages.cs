@@ -13,7 +13,8 @@ namespace ScalpFeedIndicators;
 /// candle (RollingCandleView), on by default, so a Free licence's two indicators a chart can still have it, and for
 /// the same reason the reverse split and offerings on daily charts (DailyMarks), also on by default, and MACD-V's
 /// crossovers on the candles (MacdVMarks), on 1-minute charts by default, a dynamic VPOC on intraday ones
-/// (VpocView), and fixed range volume profiles (FixedRangeView).
+/// (VpocView), fixed range volume profiles (FixedRangeView), and the market depth as a ladder at the right edge
+/// (DepthLadderView).
 /// </summary>
 public sealed class KeyMovingAverages : Indicator
 {
@@ -224,6 +225,45 @@ public sealed class KeyMovingAverages : Indicator
     [InputParameter("FRVP histogram box", 125)]
     public Color FixedRangeBox = Color.FromArgb(10, 0, 188, 212);
 
+    // The depth ladder (DepthLadderView, your request, 2026-11-30): the Market Depth panel's book on the chart, bids and
+    // asks coloured on one scale. Only while that stock's Market Depth is open: it never asks for depth itself.
+    [InputParameter("Depth ladder (while this stock's Market Depth is open)", 130)]
+    public bool ShowDepthLadder = true;
+
+    [InputParameter("Depth ladder full colour at", 131, variants: new object[]
+    {
+        "The largest size on either side", DepthLadderLargest,
+        "A size for the stock's price tier", DepthLadderTiers,
+    })]
+    public int DepthLadderScale = DepthLadderLargest;
+
+    [InputParameter("Depth ladder tier: under $1, full colour at (shares)", 132, 100, 100_000_000, 100, 0)]
+    public int DepthLadderUnder1 = 50_000;
+
+    [InputParameter("Depth ladder tier: $1 to $5 (shares)", 133, 100, 100_000_000, 100, 0)]
+    public int DepthLadderUnder5 = 20_000;
+
+    [InputParameter("Depth ladder tier: $5 to $20 (shares)", 134, 100, 100_000_000, 100, 0)]
+    public int DepthLadderUnder20 = 5_000;
+
+    [InputParameter("Depth ladder tier: $20 and up (shares)", 135, 100, 100_000_000, 100, 0)]
+    public int DepthLadderOver20 = 2_000;
+
+    [InputParameter("Depth ladder width (pixels)", 136, 20, 600, 5, 0)]
+    public int DepthLadderWidth = 120;
+
+    [InputParameter("Depth ladder bid colour", 137)]
+    public Color DepthLadderBid = Color.FromArgb(38, 166, 154);
+
+    [InputParameter("Depth ladder ask colour", 138)]
+    public Color DepthLadderAsk = Color.FromArgb(239, 83, 80);
+
+    [InputParameter("Depth ladder sizes (in hundreds, as Market Depth shows them)", 139)]
+    public bool DepthLadderSizes = true;
+
+    private const int DepthLadderLargest = 0;
+    private const int DepthLadderTiers = 1;
+
     private const int FixedRangeNumberOfRows = 0;
     private const int FixedRangeTicksPerRow = 1;
     private const int FixedRangeOnLeft = 0;
@@ -238,6 +278,7 @@ public sealed class KeyMovingAverages : Indicator
     private readonly MacdVMarks macdV = new();
     private VpocView vpoc;
     private FixedRangeView fixedRanges;
+    private DepthLadderView depthLadder;
     private Indicator macdVBuiltIn;
     private bool showMacdV;
 
@@ -257,7 +298,7 @@ public sealed class KeyMovingAverages : Indicator
     public KeyMovingAverages()
     {
         this.Name = "Key Moving Averages";
-        this.Description = "EMA 9, 20 and 200, simple MA 50 and 200, and a session VWAP, each on or off, with its own colour, width and style; a live rolling candle of the last N seconds; the last reverse split and offerings filed, marked on daily charts; MACD-V's crossovers, marked on the candles; a dynamic VPOC with its value area on intraday charts; and fixed range volume profiles you place";
+        this.Description = "EMA 9, 20 and 200, simple MA 50 and 200, and a session VWAP, each on or off, with its own colour, width and style; a live rolling candle of the last N seconds; the last reverse split and offerings filed, marked on daily charts; MACD-V's crossovers, marked on the candles; a dynamic VPOC with its value area on intraday charts; fixed range volume profiles you place; and the market depth as a ladder at the right edge, bids and asks coloured on one scale, while the stock's Market Depth is open";
 
         this.AddLineSeries("EMA 9", Color.Gold, 1, LineStyle.Solid);
         this.AddLineSeries("EMA 20", Color.DeepSkyBlue, 1, LineStyle.Solid);
@@ -399,6 +440,19 @@ public sealed class KeyMovingAverages : Indicator
                 this.FixedRangeBox));
         }
 
+        if (this.ShowDepthLadder)
+        {
+            this.depthLadder ??= new DepthLadderView(this);
+            this.depthLadder.Start(this.Symbol, new DepthLadderLook(
+                Math.Max(20, this.DepthLadderWidth),
+                this.DepthLadderScale == DepthLadderTiers,
+                [(1, this.DepthLadderUnder1), (5, this.DepthLadderUnder5), (20, this.DepthLadderUnder20), (double.PositiveInfinity, this.DepthLadderOver20)],
+                this.DepthLadderBid,
+                this.DepthLadderAsk,
+                this.DepthLadderSizes));
+            shown.Add("depth ladder");
+        }
+
         this.shortName = shown.Count > 0 ? $"MAs ({string.Join(", ", shown)})" : "MAs (none)";
         this.Trace("init done", this.LineColours());
         this.seenColours = this.LinesSeries.Select(l => l.Color).ToArray();
@@ -417,6 +471,8 @@ public sealed class KeyMovingAverages : Indicator
             this.macdV.Paint(args, this.CurrentChart, this.HistoricalData, this.Symbol?.Name);
         if (this.ShowRollingCandle)
             this.rollingCandle?.Paint(args);
+        if (this.ShowDepthLadder)
+            this.depthLadder?.Paint(args);
     }
 
     protected override void OnUpdate(UpdateArgs args)
@@ -539,6 +595,7 @@ public sealed class KeyMovingAverages : Indicator
         this.macdV.Stop();
         this.vpoc?.Stop();
         this.fixedRanges?.Stop();
+        this.depthLadder?.Stop();
         this.vwap?.Clear();
         this.vwap = null;
         this.vwapStartsLogged.Clear();

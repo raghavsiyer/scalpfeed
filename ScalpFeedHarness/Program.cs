@@ -290,6 +290,9 @@ switch (args[0])
     case "traderate":
         RunTradeRate();
         break;
+    case "depthladder":
+        RunDepthLadder();
+        break;
     case "rvol":
         await RunRvol(args[1..]);
         break;
@@ -2031,6 +2034,37 @@ void RunRanks()
     for (int t = 304; t <= 610; t += 2)
         ranks.Record(new[] { "NEWZ", "SEAT", "CHSN", "VIVS" }, Sec(t));
     Check(ranks.Change("newz", Sec(610)) == 0 && ranks.Change("CHSN", Sec(610)) == 0, "5 minutes of the same order: 0, whatever the case");
+}
+
+// The depth ladder's numbers (DepthLadder): rows by price without the marker rows, one scale for both sides.
+void RunDepthLadder()
+{
+    Check(DepthLadder.IsMarker("Res") && new[] { "Limit Down", "Limit Up", "Limit Down ~", "Limit Up ~" }.All(l => DepthLadder.IsMarker(l) && LuldBand.IsLabel(l))
+        && !DepthLadder.IsMarker("NSDQ") && !DepthLadder.IsMarker(null), "the Res and LULD rows are marks, every venue isn't");
+    Check(LuldBand.IsLabel(LuldBand.Label(true, true)) && DepthLadder.IsMarker(LuldBand.Label(false, false)), "the LULD labels the plugin sends are all known as marks");
+
+    // Sizes as the plugin sends them: hundreds. Two venues at 2.56 add up.
+    var bids = DepthLadder.ByPrice([(2.56, 12, "NSDQ"), (2.57, 3, "ARCA"), (2.56, 8, "EDGX"), (2.20, 999_999, "Res"), (2.31, 1, "Limit Down"), (2.55, 0, "IEX")], bids: true);
+    Check(bids.Count == 2 && bids[0] == new DepthLadder.Row(2.57, 300) && bids[1] == new DepthLadder.Row(2.56, 2000),
+        $"bids by price, best first, in shares; the Res, Limit and empty rows left out ({string.Join(", ", bids)})");
+    var asks = DepthLadder.ByPrice([(2.60, 50, "NSDQ"), (2.58, 4, "BATS"), (2.59, 25, "MLCO"), (2.62, 300, "Limit Up ~")], bids: false);
+    Check(asks.Select(a => a.Price).SequenceEqual(new[] { 2.58, 2.59, 2.60 }), "asks lowest first");
+
+    double largest = DepthLadder.FullAt(bids, asks, byTier: false, []);
+    Check(largest == 5000, $"one scale for both sides: the largest row on either, the ask's 5,000 ({largest})");
+    Check(DepthLadder.Strength(2000, largest) == 0.4 && DepthLadder.Strength(5000, largest) == 1 && DepthLadder.Strength(300, largest) == 0.06,
+        "a 2,000-share bid is 40% of the way, the largest full, 300 shares 6%");
+
+    (double, double)[] tiers = [(1, 50_000), (5, 20_000), (20, 5_000), (double.PositiveInfinity, 2_000)];
+    Check(DepthLadder.TierPrice(bids, asks) == 2.575 && DepthLadder.FullAt(bids, asks, byTier: true, tiers) == 20_000,
+        "by tier: the midpoint 2.575 is in $1 to $5, full colour at 20,000");
+    Check(DepthLadder.TierShares(0.99, tiers) == 50_000 && DepthLadder.TierShares(1.00, tiers) == 20_000 && DepthLadder.TierShares(4.999, tiers) == 20_000
+        && DepthLadder.TierShares(5, tiers) == 5_000 && DepthLadder.TierShares(19.99, tiers) == 5_000 && DepthLadder.TierShares(20, tiers) == 2_000 && DepthLadder.TierShares(350, tiers) == 2_000,
+        "tiers: under $1, $1 up to $5, $5 up to $20, $20 and up");
+    Check(DepthLadder.Strength(60_000, 50_000) == 1 && DepthLadder.Strength(0, 50_000) == 0 && DepthLadder.Strength(100, double.NaN) == 0, "past full is full; nothing, or no scale, is none");
+    Check(DepthLadder.TierPrice([], asks) == 2.58 && double.IsNaN(DepthLadder.FullAt([], [], false, tiers)) && double.IsNaN(DepthLadder.FullAt([], [], true, tiers)),
+        "one side only goes by that side; an empty book has no scale, so nothing is drawn");
+    Check(DepthLadder.Hundreds(2000) == 20 && DepthLadder.Hundreds(300) == 3 && DepthLadder.Hundreds(85) == 1, "sizes read as the Market Depth panel shows them, in hundreds");
 }
 
 // Trades a minute from tastytrade's prints (TradeRate). Times in milliseconds, as Environment.TickCount64.
