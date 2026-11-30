@@ -1,14 +1,17 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <!-- Quantower v1.147.11 and its bundled vendors are built for .NET 10. -->
+    <!-- Quantower v1.147.14 and its bundled vendors are built for .NET 10. -->
     <TargetFramework>net10.0</TargetFramework>
     <LangVersion>latest</LangVersion>
     <Nullable>disable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
     <GenerateDependencyFile>false</GenerateDependencyFile>
-    <QuantowerBin Condition="'$(QuantowerBin)' == ''">C:\Quantower\TradingPlatform\v1.147.11\bin</QuantowerBin>
+    <!-- Whichever Quantower is installed: it updates itself and removes the old version's folder, so no version is
+         written here. With more than one there, the last by name; -p:QuantowerBin=<its bin folder> picks one. -->
+    <QuantowerVersions Condition="'$(QuantowerBin)' == '' And Exists('C:\Quantower\TradingPlatform')">$([System.IO.Directory]::GetDirectories('C:\Quantower\TradingPlatform', 'v*'))</QuantowerVersions>
+    <QuantowerBin Condition="'$(QuantowerBin)' == '' And '$(QuantowerVersions)' != ''">$(QuantowerVersions.Substring($([MSBuild]::Add($(QuantowerVersions.LastIndexOf(';')), 1))))\bin</QuantowerBin>
     <!-- dotnet build -p:TestHooks=true adds a file trigger that drops the socket on demand. -->
     <DefineConstants Condition="'$(TestHooks)' == 'true'">$(DefineConstants);TESTHOOKS</DefineConstants>
   </PropertyGroup>
@@ -21,5 +24,10 @@
     </Reference>
     <EmbeddedResource Include="scalpfeed.svg" />
   </ItemGroup>
+
+  <!-- Without Quantower the build would only say its types are missing. -->
+  <Target Name="FindQuantower" BeforeTargets="ResolveAssemblyReferences" Condition="!Exists('$(QuantowerBin)\TradingPlatform.BusinessLayer.dll')">
+    <Error Text="No Quantower found: TradingPlatform.BusinessLayer.dll isn't in '$(QuantowerBin)'. Build with -p:QuantowerBin=&lt;its bin folder&gt;." />
+  </Target>
 
 </Project>
