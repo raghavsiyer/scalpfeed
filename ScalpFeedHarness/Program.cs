@@ -233,6 +233,9 @@ switch (args[0])
     case "ibkrbarslive":
         await RunIbkrBarsLive(int.Parse(args[1]), args[2]);
         break;
+    case "ibkrbarsdump":
+        await RunIbkrBarsDump(int.Parse(args[1]), args[2], args[3], args[4], args[5]);
+        break;
     case "tnsmatrix":
         await RunTnsMatrix(args[1], int.Parse(args[2]), args.Length > 3 && args[3] == "delayed");
         break;
@@ -3738,6 +3741,23 @@ async Task RunIbkrBars()
 }
 
 // Real bars next to tastytrade's candles for every chart period: do their times line up, how fast, how much.
+// IBKR's bars for one span as CSV on stdout, for analysis: unix ms, open, high, low, close, volume, trades. Read-only.
+//   ScalpFeedHarness ibkrbarsdump 4002 BOXL "1 secs" "600 S" 20261130-13:46:00   (end in UTC; "" for now)
+async Task RunIbkrBarsDump(int port, string symbol, string barSize, string duration, string endUtc)
+{
+    var client = new IbkrClient(new IbkrConfig(true, "127.0.0.1", port, 89, IbkrConfig.Load().AllowLiveAccount));
+    client.SetSink(new IbkrTestSink());
+    client.Start();
+    await Until(() => client.State == IbkrState.Live, 15_000);
+    Check(client.State == IbkrState.Live, "live on the real Gateway");
+    var bars = await client.LoadBarsAsync(symbol, barSize, duration, endUtc, CancellationToken.None);
+    Console.WriteLine("ms,open,high,low,close,volume,count");
+    foreach (var b in bars)
+        Console.WriteLine(string.Create(CultureInfo.InvariantCulture, $"{b.TimeMs},{b.Open},{b.High},{b.Low},{b.Close},{b.Volume},{b.Count}"));
+    Check(bars.Count > 0, $"{bars.Count} bars");
+    await client.StopAsync();
+}
+
 async Task RunIbkrBarsLive(int port, string symbol)
 {
     var client = new IbkrClient(new IbkrConfig(true, "127.0.0.1", port, 88, IbkrConfig.Load().AllowLiveAccount));
