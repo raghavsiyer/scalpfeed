@@ -2142,6 +2142,12 @@ void RunDepthLadder()
         "by volume: full colour at the minute's 12,000 shares, or half of it at 0.5");
     Check(DepthLadder.FullAtVolume(0, 1, bids, asks) == 5000 && DepthLadder.FullAtVolume(double.NaN, 1, bids, asks) == 5000,
         "a minute with nothing traded, or none yet, goes by the largest row on either side, 5,000");
+
+    // Full colour at a share of the float (your choice, 2026-11-30).
+    Check(DepthLadder.FullAtFloat(5_000_000, 0.01) == 50_000 && DepthLadder.FullAtFloat(661_000, 0.01) == 6_610 && DepthLadder.FullAtFloat(29_520_000, 0.005) == 147_600,
+        "by float: 1% of 5M is 50,000 shares, of 661K is 6,610; half a per cent of 29.52M is 147,600");
+    Check(double.IsNaN(DepthLadder.FullAtFloat(double.NaN, 0.01)) && double.IsNaN(DepthLadder.FullAtFloat(0, 0.01)) && double.IsNaN(DepthLadder.FullAtFloat(5_000_000, 0)),
+        "no float, or no share of it: nothing to go by, so the view falls back to the price tier");
     var minute = new RollingVolume();
     long Ms(double s) => 2_000_000 + (long)(s * 1000);
     Check(double.IsNaN(minute.PerMinute(Ms(0))), "not started: nothing");

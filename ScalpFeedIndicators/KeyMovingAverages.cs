@@ -230,15 +230,20 @@ public sealed class KeyMovingAverages : Indicator
     [InputParameter("Depth ladder (while this stock's Market Depth is open)", 130)]
     public bool ShowDepthLadder = true;
 
-    // The stock's price tier by default (your choice, 2026-11-30, after the largest size on either side and then the last
-    // minute's volume the same day). A new name each time, so a workspace that saved an earlier default doesn't keep it.
-    [InputParameter("Depth ladder colour scale", 131, variants: new object[]
+    // 1% of the stock's public float by default (your choice, 2026-11-30, after the largest size on either side, the last
+    // minute's volume and the price tier the same day), the price tier while the float is unknown or out of date. A new
+    // name each time, so a workspace that saved an earlier default doesn't keep it.
+    [InputParameter("Depth ladder full colour by", 131, variants: new object[]
     {
+        "A share of the stock's float", DepthLadderFloat,
         "A size for the stock's price tier", DepthLadderTiers,
         "The last minute's traded volume", DepthLadderMinuteVolume,
         "The largest size on either side", DepthLadderLargest,
     })]
-    public int DepthLadderColours = DepthLadderTiers;
+    public int DepthLadderColours = DepthLadderFloat;
+
+    [InputParameter("Depth ladder full colour at (% of the float)", 141, 0.01, 100, 0.01, 2)]
+    public double DepthLadderFloatPercent = 1;
 
     // 10% of the minute's volume, as the tape's big print (your choice, 2026-11-30, after the whole minute's, half, a
     // quarter and 5% the same day). A new name each time, so a workspace that saved an earlier default doesn't keep it.
@@ -340,6 +345,7 @@ public sealed class KeyMovingAverages : Indicator
     private const int DepthLadderLargest = ScalpFeedIndicators.DepthLadderScale.Largest;
     private const int DepthLadderTiers = ScalpFeedIndicators.DepthLadderScale.Tiers;
     private const int DepthLadderMinuteVolume = ScalpFeedIndicators.DepthLadderScale.MinuteVolume;
+    private const int DepthLadderFloat = ScalpFeedIndicators.DepthLadderScale.Float;
 
     private const int FixedRangeNumberOfRows = 0;
     private const int FixedRangeTicksPerRow = 1;
@@ -527,6 +533,7 @@ public sealed class KeyMovingAverages : Indicator
                 this.DepthLadderColours,
                 [(1, this.DepthLadderUnder1), (5, this.DepthLadderUnder5), (20, this.DepthLadderUnder20), (double.PositiveInfinity, this.DepthLadderOver20)],
                 Math.Max(0.01, this.DepthLadderVolumeMultiple),
+                Math.Clamp(this.DepthLadderFloatPercent, 0.01, 100) / 100,
                 this.DepthLadderBid,
                 this.DepthLadderAsk,
                 this.DepthLadderSizes));

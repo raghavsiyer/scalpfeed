@@ -6,10 +6,11 @@ using TradingPlatform.BusinessLayer.Chart;
 namespace ScalpFeedIndicators;
 
 /// <param name="Width">The widest a row's bar goes, in pixels, at full colour.</param>
-/// <param name="Scale">What full colour is: DepthLadderScale.MinuteVolume, Largest or Tiers.</param>
+/// <param name="Scale">What full colour is: DepthLadderScale.</param>
 /// <param name="Tiers">Upper price and shares for full colour, in rising order, the last open-ended.</param>
 /// <param name="VolumeMultiple">With MinuteVolume, full colour at this many times the last minute's traded shares.</param>
-internal sealed record DepthLadderLook(int Width, int Scale, (double Below, double Shares)[] Tiers, double VolumeMultiple, Color Bid, Color Ask, bool Sizes);
+/// <param name="FloatShare">With Float, full colour at this share of the stock's float (0.01 is 1%).</param>
+internal sealed record DepthLadderLook(int Width, int Scale, (double Below, double Shares)[] Tiers, double VolumeMultiple, double FloatShare, Color Bid, Color Ask, bool Sizes);
 
 /// <summary>The depth ladder's colour scales, as Key Moving Averages' setting stores them.</summary>
 internal static class DepthLadderScale
@@ -17,15 +18,18 @@ internal static class DepthLadderScale
     public const int Largest = 0;
     public const int Tiers = 1;
     public const int MinuteVolume = 2;
+    public const int Float = 3;
 }
 
 /// <summary>
 /// The market depth as a ladder at the chart's right edge (your request, 2026-11-30): each price's bids or asks as a bar
 /// at that price, longer and stronger the larger it is, on one scale for both sides (DepthLadder), with its size in
-/// hundreds as the Market Depth panel shows it. By default full colour is a size set for the stock's price tier (your
-/// choice, 2026-11-30, after the largest size on either side and then a share of the last minute's traded shares, from
-/// the chart's prints, Symbol.NewLast, which are still there to pick). Rows are the same ones the panel gets from the plugin, its venue rows
-/// added up by price, without the Res and LULD marker rows.
+/// hundreds as the Market Depth panel shows it. By default full colour is 1% of the stock's public float (your choice,
+/// 2026-11-30), from float-cache.json as the Watchlist's Float column reads it (FloatCacheFile), so a level reads by
+/// how big it is for this stock; with the float unknown or out of date, a size set for the stock's price tier. Earlier
+/// the same day it was the largest size on either side, a share of the last minute's traded shares (from the chart's
+/// prints, Symbol.NewLast), and the price tier, all still there to pick. Rows are the same ones the panel gets from the
+/// plugin, its venue rows added up by price, without the Res and LULD marker rows.
 ///
 /// It reads the depth Quantower already keeps for the chart's stock and never asks for depth itself: the hotkeys trade
 /// the one stock with depth open, and IBKR has only 3 depth slots, so a chart asking for its own would stop them or take
@@ -137,10 +141,13 @@ internal sealed class DepthLadderView(Indicator owner)
             var bids = DepthLadder.ByPrice((book.Bids ?? []).Select(i => (i.Price, i.Size, i.MMID)), bids: true);
             var asks = DepthLadder.ByPrice((book.Asks ?? []).Select(i => (i.Price, i.Size, i.MMID)), bids: false);
             double minuteShares = this.minute.PerMinute(Environment.TickCount64);
+            var floatFacts = settings.Scale == DepthLadderScale.Float ? FloatCacheFile.Get(stock.Name) : null;
+            double byFloat = floatFacts is { Known: true, Doubtful: false } ? DepthLadder.FullAtFloat(floatFacts.Float, settings.FloatShare) : double.NaN;
             double fullAt = settings.Scale switch
             {
+                DepthLadderScale.Float when byFloat > 0 => byFloat,
+                DepthLadderScale.Float or DepthLadderScale.Tiers => DepthLadder.FullAt(bids, asks, byTier: true, settings.Tiers),
                 DepthLadderScale.MinuteVolume => DepthLadder.FullAtVolume(minuteShares, settings.VolumeMultiple, bids, asks),
-                DepthLadderScale.Tiers => DepthLadder.FullAt(bids, asks, byTier: true, settings.Tiers),
                 _ => DepthLadder.FullAt(bids, asks, byTier: false, settings.Tiers),
             };
             if (double.IsNaN(fullAt))
@@ -168,12 +175,15 @@ internal sealed class DepthLadderView(Indicator owner)
 
             string why = settings.Scale switch
             {
+                DepthLadderScale.Float when byFloat > 0 => $"{settings.FloatShare * 100:0.##}% of the float, {floatFacts.Float:#,0}",
+                DepthLadderScale.Float => $"the price tier for {DepthLadder.TierPrice(bids, asks)}, as the float is "
+                    + (floatFacts == null ? "not fetched yet" : floatFacts.Doubtful ? "likely out of date" : "unknown"),
                 DepthLadderScale.MinuteVolume when minuteShares > 0 => $"{settings.VolumeMultiple:0.##} x the last minute's {minuteShares:#,0} shares",
                 DepthLadderScale.MinuteVolume => "the largest on either side, as nothing traded in the last minute or it's under 15 s in",
                 DepthLadderScale.Tiers => $"the price tier for {DepthLadder.TierPrice(bids, asks)}",
                 _ => "the largest on either side",
             };
-            this.LogOnce($"{stock.Name} {settings.Scale} {minuteShares > 0}",
+            this.LogOnce($"{stock.Name} {settings.Scale} {minuteShares > 0} {byFloat > 0}",
                 () => $"Depth ladder {stock.Name}: {bids.Count} bid and {asks.Count} ask prices, full colour at {fullAt:#,0} shares ({why})");
         }
         catch (Exception ex)

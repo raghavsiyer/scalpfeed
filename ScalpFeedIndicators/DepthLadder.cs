@@ -85,6 +85,13 @@ internal static class DepthLadder
     public static double FullAtVolume(double minuteShares, double multiple, IReadOnlyList<Row> bids, IReadOnlyList<Row> asks) =>
         minuteShares > 0 && multiple > 0 ? minuteShares * multiple : FullAt(bids, asks, byTier: false, []);
 
+    /// <summary>
+    /// Full colour at a share of the stock's public float (your choice, 2026-11-30): 1% of a 5M float is 50,000 shares,
+    /// a level that size being a wall for that stock whatever its price. NaN with no float to go by.
+    /// </summary>
+    public static double FullAtFloat(double floatShares, double share) =>
+        floatShares > 0 && share > 0 && double.IsFinite(floatShares * share) ? floatShares * share : double.NaN;
+
     /// <summary>How strongly a row is coloured, 0 to 1: its share of full colour, capped at full.</summary>
     public static double Strength(double shares, double fullAt) =>
         fullAt > 0 && shares > 0 ? Math.Min(1, shares / fullAt) : 0;
