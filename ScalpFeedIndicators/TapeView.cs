@@ -33,7 +33,7 @@ internal static class TapeCorner
 /// each print at its price, its trail ending 5% of the chart's width in from the right edge, over the depth ladder (your
 /// choice, the same day, after left of the ladder and then the very edge), bigger for more shares, drifting left and
 /// fading out. A big print
-/// is a set part of the last minute's traded shares (10% by default), or with no minute to go by yet, the largest
+/// is a set part of the last minute's traded shares (5% by default), or with no minute to go by yet, the largest
 /// print on screen. Redraws on each print and, while dots are fading, every 150 ms.
 /// </summary>
 internal sealed class TapeView(Indicator owner)
