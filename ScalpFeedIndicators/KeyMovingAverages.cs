@@ -244,8 +244,10 @@ public sealed class KeyMovingAverages : Indicator
     })]
     public int DepthLadderColours = DepthLadderTimeToClear;
 
-    [InputParameter("Depth ladder full colour at (seconds of trading to clear)", 142, 1, 600, 1, 0)]
-    public double DepthLadderFullSeconds = 30;
+    // 10 seconds (your choice, 2026-11-30, after 30 the same day): one 10-second bar of all trading, about 20 seconds of
+    // buying into an ask. A new name each time, so a workspace that saved an earlier default doesn't keep it.
+    [InputParameter("Depth ladder full colour at (seconds to clear)", 142, 1, 600, 1, 0)]
+    public double DepthLadderFullSeconds = 10;
 
     [InputParameter("Depth ladder faintest at (seconds of trading to clear)", 143, 0.1, 60, 0.1, 1)]
     public double DepthLadderFaintSeconds = 1;

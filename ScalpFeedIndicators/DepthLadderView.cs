@@ -33,7 +33,7 @@ internal static class DepthLadderScale
 /// hundreds as the Market Depth panel shows it. By default a level is coloured by its time to clear (your choice,
 /// 2026-11-30): how many seconds of the stock's current trading it would take to eat through, its shares over the pace
 /// (TradingPace: the faster of the last minute's and the last 5 minutes' average, from IBKR's 1-minute bars and the
-/// chart's prints), on a log scale from faintest at 1 second to full at 30. That says whether a level can hold up a move
+/// chart's prints), on a log scale from faintest at 1 second to full at 10 (your choice, after 30 the same day). That says whether a level can hold up a move
 /// now, which a fixed size can't: 50,000 shares is a wall at 500 a second and nothing at 20,000. With no pace yet (bars
 /// not in, nothing traded), it goes by the float scale. The others, all still there to pick, were earlier choices the
 /// same day: 1% of the stock's public float (from float-cache.json as the Watchlist's Float column reads it,
