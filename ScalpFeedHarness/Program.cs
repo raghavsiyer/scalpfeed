@@ -2104,6 +2104,8 @@ void RunDepthLadder()
     Check(DepthLadder.TierPrice([], asks) == 2.58 && double.IsNaN(DepthLadder.FullAt([], [], false, tiers)) && double.IsNaN(DepthLadder.FullAt([], [], true, tiers)),
         "one side only goes by that side; an empty book has no scale, so nothing is drawn");
     Check(DepthLadder.Hundreds(2000) == 20 && DepthLadder.Hundreds(300) == 3 && DepthLadder.Hundreds(85) == 1, "sizes read as the Market Depth panel shows them, in hundreds");
+    Check(DepthLadder.Step(0.0999) == 0.0001 && DepthLadder.Step(0.10) == 0.001 && DepthLadder.Step(0.999) == 0.001 && DepthLadder.Step(1) == 0.01 && DepthLadder.Step(350) == 0.01,
+        "every bar is one price step tall, the steps the charts show: $0.0001 under 10 cents, $0.001 to a dollar, a cent from there");
 
     // Full colour at the last minute's traded shares (your choice, 2026-11-30).
     Check(DepthLadder.FullAtVolume(12_000, 1, bids, asks) == 12_000 && DepthLadder.FullAtVolume(12_000, 0.5, bids, asks) == 6_000,

@@ -89,6 +89,13 @@ internal static class DepthLadder
     public static double Strength(double shares, double fullAt) =>
         fullAt > 0 && shares > 0 ? Math.Min(1, shares / fullAt) : 0;
 
+    /// <summary>
+    /// The price step a row stands for, as the plugin's price bands show prices (PriceBands.DisplayLines): $0.0001 under
+    /// 10 cents, $0.001 to a dollar, a cent from a dollar up. Every bar is one step tall (your choice, 2026-11-30), where
+    /// it was as tall as the gap to its neighbours, so close sub-penny levels made some thin.
+    /// </summary>
+    public static double Step(double price) => price < 0.10 ? 0.0001 : price < 1 ? 0.001 : 0.01;
+
     /// <summary>A row's size as the Market Depth panel reads it: whole hundreds, at least 1.</summary>
     public static double Hundreds(double shares) => Math.Max(1, Math.Floor(shares / SharesPerUnit));
 }

@@ -152,8 +152,12 @@ internal sealed class DepthLadderView(Indicator owner)
             {
                 graphics.SetClip(area);
                 graphics.SmoothingMode = SmoothingMode.None;
-                this.DrawSide(graphics, converter, area, bids, fullAt, settings.Bid, settings);
-                this.DrawSide(graphics, converter, area, asks, fullAt, settings.Ask, settings);
+                // One height for every bar: a price step on screen at the book's middle, within 2 to 16 pixels.
+                double middle = DepthLadder.TierPrice(bids, asks);
+                float step = (float)Math.Abs(converter.GetChartY(middle) - converter.GetChartY(middle + DepthLadder.Step(middle)));
+                float height = Math.Clamp(float.IsFinite(step) ? step - 1 : MinRowHeight, MinRowHeight, MaxRowHeight);
+                this.DrawSide(graphics, converter, area, bids, fullAt, settings.Bid, settings, height);
+                this.DrawSide(graphics, converter, area, asks, fullAt, settings.Ask, settings, height);
                 this.shown = true;
             }
             finally
@@ -178,8 +182,8 @@ internal sealed class DepthLadderView(Indicator owner)
         }
     }
 
-    /// <summary>One side's rows: each a bar from the right edge, centred on its price, as tall as the gap to its neighbours allows.</summary>
-    private void DrawSide(Graphics graphics, IChartWindowCoordinatesConverter converter, Rectangle area, List<DepthLadder.Row> rows, double fullAt, Color colour, DepthLadderLook settings)
+    /// <summary>One side's rows: each a bar from the right edge, centred on its price, all the same height.</summary>
+    private void DrawSide(Graphics graphics, IChartWindowCoordinatesConverter converter, Rectangle area, List<DepthLadder.Row> rows, double fullAt, Color colour, DepthLadderLook settings, float height)
     {
         if (rows.Count == 0)
             return;
@@ -192,13 +196,6 @@ internal sealed class DepthLadderView(Indicator owner)
             float y = ys[i];
             if (y < area.Top - MaxRowHeight || y > area.Bottom + MaxRowHeight)
                 continue;
-
-            float gap = float.MaxValue;
-            if (i > 0)
-                gap = Math.Min(gap, Math.Abs(y - ys[i - 1]));
-            if (i < rows.Count - 1)
-                gap = Math.Min(gap, Math.Abs(ys[i + 1] - y));
-            float height = gap == float.MaxValue ? 12 : Math.Clamp(gap - 1, MinRowHeight, MaxRowHeight);
 
             double strength = DepthLadder.Strength(rows[i].Shares, fullAt);
             float width = (float)Math.Max(3, settings.Width * strength);
