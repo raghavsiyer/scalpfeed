@@ -17,5 +17,6 @@
     <Compile Include="..\ScalpFeedIndicators\FixedProfile.cs" LinkBase="Indicators" />
     <Compile Include="..\ScalpFeedIndicators\FixedRanges.cs" LinkBase="Indicators" />
     <Compile Include="..\ScalpFeedIndicators\DepthLadder.cs" LinkBase="Indicators" />
+    <Compile Include="..\ScalpFeedIndicators\Tape.cs" LinkBase="Indicators" />
   </ItemGroup>
 </Project>

@@ -13,8 +13,8 @@ namespace ScalpFeedIndicators;
 /// candle (RollingCandleView), on by default, so a Free licence's two indicators a chart can still have it, and for
 /// the same reason the reverse split and offerings on daily charts (DailyMarks), also on by default, and MACD-V's
 /// crossovers on the candles (MacdVMarks), on 1-minute charts by default, a dynamic VPOC on intraday ones
-/// (VpocView), fixed range volume profiles (FixedRangeView), and the market depth as a ladder at the right edge
-/// (DepthLadderView).
+/// (VpocView), fixed range volume profiles (FixedRangeView), the market depth as a ladder at the right edge
+/// (DepthLadderView), and the tape as a list and as dots at each print's price (TapeView).
 /// </summary>
 public sealed class KeyMovingAverages : Indicator
 {
@@ -269,6 +269,44 @@ public sealed class KeyMovingAverages : Indicator
     [InputParameter("Depth ladder sizes (in hundreds, as Market Depth shows them)", 139)]
     public bool DepthLadderSizes = true;
 
+    // The tape on the chart (TapeView, your request, 2026-11-30): a time and sales list and each print as a dot at its
+    // price, each with its own switch.
+    [InputParameter("Tape: time and sales list", 150)]
+    public bool ShowTapeList = true;
+
+    [InputParameter("Tape list rows", 151, 1, 60, 1, 0)]
+    public int TapeRows = 15;
+
+    [InputParameter("Tape list corner", 152, variants: new object[]
+    {
+        "Bottom left", ScalpFeedIndicators.TapeCorner.BottomLeft,
+        "Top left", ScalpFeedIndicators.TapeCorner.TopLeft,
+        "Bottom right", ScalpFeedIndicators.TapeCorner.BottomRight,
+        "Top right", ScalpFeedIndicators.TapeCorner.TopRight,
+    })]
+    public int TapeListCorner = ScalpFeedIndicators.TapeCorner.BottomLeft;
+
+    [InputParameter("Tape: prints as dots at their price", 153)]
+    public bool ShowTapeDots = true;
+
+    [InputParameter("Tape dots fade over (seconds)", 154, 1, 60, 0.5, 1)]
+    public double TapeFadeSeconds = 5;
+
+    [InputParameter("Tape dots trail width (pixels)", 155, 0, 600, 5, 0)]
+    public int TapeTrailWidth = 80;
+
+    [InputParameter("Tape big print at (part of the last minute's volume)", 156, 0.01, 5, 0.01, 2)]
+    public double TapeBigShare = 0.1;
+
+    [InputParameter("Tape buy colour (at or above the ask)", 157)]
+    public Color TapeBuy = Color.FromArgb(46, 204, 113);
+
+    [InputParameter("Tape sell colour (at or below the bid)", 158)]
+    public Color TapeSell = Color.FromArgb(231, 76, 60);
+
+    [InputParameter("Tape colour between the bid and ask", 159)]
+    public Color TapeBetween = Color.FromArgb(150, 150, 150);
+
     private const int DepthLadderLargest = ScalpFeedIndicators.DepthLadderScale.Largest;
     private const int DepthLadderTiers = ScalpFeedIndicators.DepthLadderScale.Tiers;
     private const int DepthLadderMinuteVolume = ScalpFeedIndicators.DepthLadderScale.MinuteVolume;
@@ -288,6 +326,7 @@ public sealed class KeyMovingAverages : Indicator
     private VpocView vpoc;
     private FixedRangeView fixedRanges;
     private DepthLadderView depthLadder;
+    private TapeView tapeView;
     private Indicator macdVBuiltIn;
     private bool showMacdV;
 
@@ -307,7 +346,7 @@ public sealed class KeyMovingAverages : Indicator
     public KeyMovingAverages()
     {
         this.Name = "Key Moving Averages";
-        this.Description = "EMA 9, 20 and 200, simple MA 50 and 200, and a session VWAP, each on or off, with its own colour, width and style; a live rolling candle of the last N seconds; the last reverse split and offerings filed, marked on daily charts; MACD-V's crossovers, marked on the candles; a dynamic VPOC with its value area on intraday charts; fixed range volume profiles you place; and the market depth as a ladder at the right edge, bids and asks coloured on one scale, while the stock's Market Depth is open";
+        this.Description = "EMA 9, 20 and 200, simple MA 50 and 200, and a session VWAP, each on or off, with its own colour, width and style; a live rolling candle of the last N seconds; the last reverse split and offerings filed, marked on daily charts; MACD-V's crossovers, marked on the candles; a dynamic VPOC with its value area on intraday charts; fixed range volume profiles you place; the market depth as a ladder at the right edge, bids and asks coloured on one scale, while the stock's Market Depth is open; and the tape, as a time and sales list and as dots at each print's price";
 
         this.AddLineSeries("EMA 9", Color.Gold, 1, LineStyle.Solid);
         this.AddLineSeries("EMA 20", Color.DeepSkyBlue, 1, LineStyle.Solid);
@@ -463,6 +502,24 @@ public sealed class KeyMovingAverages : Indicator
             shown.Add("depth ladder");
         }
 
+        if (this.ShowTapeList || this.ShowTapeDots)
+        {
+            this.tapeView ??= new TapeView(this);
+            this.tapeView.Start(this.Symbol, new TapeLook(
+                this.ShowTapeList,
+                Math.Clamp(this.TapeRows, 1, 60),
+                this.TapeListCorner,
+                this.ShowTapeDots,
+                (long)(Math.Max(1, this.TapeFadeSeconds) * 1000),
+                Math.Max(0, this.TapeTrailWidth),
+                this.ShowDepthLadder ? Math.Max(20, this.DepthLadderWidth) : 0,
+                Math.Max(0.01, this.TapeBigShare),
+                this.TapeBuy,
+                this.TapeSell,
+                this.TapeBetween));
+            shown.Add("tape");
+        }
+
         this.shortName = shown.Count > 0 ? $"MAs ({string.Join(", ", shown)})" : "MAs (none)";
         this.Trace("init done", this.LineColours());
         this.seenColours = this.LinesSeries.Select(l => l.Color).ToArray();
@@ -483,6 +540,8 @@ public sealed class KeyMovingAverages : Indicator
             this.rollingCandle?.Paint(args);
         if (this.ShowDepthLadder)
             this.depthLadder?.Paint(args);
+        if (this.ShowTapeList || this.ShowTapeDots)
+            this.tapeView?.Paint(args);
     }
 
     protected override void OnUpdate(UpdateArgs args)
@@ -606,6 +665,7 @@ public sealed class KeyMovingAverages : Indicator
         this.vpoc?.Stop();
         this.fixedRanges?.Stop();
         this.depthLadder?.Stop();
+        this.tapeView?.Stop();
         this.vwap?.Clear();
         this.vwap = null;
         this.vwapStartsLogged.Clear();

@@ -293,6 +293,9 @@ switch (args[0])
     case "depthladder":
         RunDepthLadder();
         break;
+    case "tape":
+        RunTape();
+        break;
     case "rvol":
         await RunRvol(args[1..]);
         break;
@@ -2034,6 +2037,39 @@ void RunRanks()
     for (int t = 304; t <= 610; t += 2)
         ranks.Record(new[] { "NEWZ", "SEAT", "CHSN", "VIVS" }, Sec(t));
     Check(ranks.Change("newz", Sec(610)) == 0 && ranks.Change("CHSN", Sec(610)) == 0, "5 minutes of the same order: 0, whatever the case");
+}
+
+// The tape on the chart (Tape): sides as the plugin marks them, the latest prints, fading dots.
+void RunTape()
+{
+    Check(Tape.SideOf(true, false, "ABOVE") == TapeSide.AboveAsk && Tape.SideOf(false, true, "BELOW") == TapeSide.BelowBid
+        && Tape.SideOf(true, false, null) == TapeSide.AtAsk && Tape.SideOf(false, true, "") == TapeSide.AtBid && Tape.SideOf(false, false, null) == TapeSide.Between,
+        "sides: the plugin's ABOVE and BELOW first, then buy at the ask, sell at the bid, neither between");
+
+    var tape = new Tape();
+    var at = new DateTime(2026, 11, 30, 7, 0, 0);
+    for (int i = 0; i < 5; i++)
+        tape.Add(new TapePrint(1_000 + (i * 1_000), at.AddSeconds(i), 2.50 + (i / 100.0), 100 * (i + 1), TapeSide.AtAsk));
+    tape.Add(new TapePrint(9_000, at, 2.6, 0, TapeSide.AtAsk));
+    tape.Add(new TapePrint(9_000, at, double.NaN, 100, TapeSide.AtAsk));
+    var latest = tape.Latest(3);
+    Check(latest.Count == 3 && latest[0].Size == 500 && latest[2].Size == 300, "the latest three, newest first; empty and priceless prints left out");
+    Check(tape.Latest(50).Count == 5 && tape.Latest(0).Count == 0, "asking for more than there are gives what there is");
+    var fading = tape.Within(5_500, 2_000);
+    Check(fading.Count == 2 && fading[0].Ms == 5_000 && fading[1].Ms == 4_000, "within 2 s of 5.5 s: the prints at 5 and 4 s");
+    for (int i = 0; i < Tape.Capacity + 10; i++)
+        tape.Add(new TapePrint(10_000 + i, at, 3, 1, TapeSide.Between));
+    Check(tape.Latest(Tape.Capacity + 50).Count == Tape.Capacity && tape.Latest(1)[0].Ms == 10_000 + Tape.Capacity + 9, $"it keeps the last {Tape.Capacity}, newest first");
+    tape.Clear();
+    Check(tape.Latest(5).Count == 0, "cleared for a new stock");
+
+    Check(Tape.Fade(0, 5_000) == 1 && Tape.Fade(2_500, 5_000) == 0.5 && Tape.Fade(5_000, 5_000) == 0 && Tape.Fade(9_000, 5_000) == 0 && Tape.Fade(-10, 5_000) == 1,
+        "a dot is full when new, half at half the fade, gone at the end");
+    Check(Tape.Radius(10_000, 10_000, 2, 11) == 11 && Tape.Radius(40_000, 10_000, 2, 11) == 11 && Tape.Radius(2_500, 10_000, 2, 11) == 6.5f && Tape.Radius(100, double.NaN, 2, 11) == 2,
+        "a big print is the largest dot; a quarter of big is halfway, by area; no size to go by is the smallest");
+    Check(Tape.TrailX(500, 80, 0, 5_000) == 500 && Tape.TrailX(500, 80, 2_500, 5_000) == 460 && Tape.TrailX(500, 80, 5_000, 5_000) == 420,
+        "a dot drifts left across its trail as it fades");
+    Check(Tape.IsBig(1_000, 1_000) && !Tape.IsBig(999, 1_000) && !Tape.IsBig(5_000, double.NaN), "big at the threshold or more; nothing is big without one");
 }
 
 // The depth ladder's numbers (DepthLadder): rows by price without the marker rows, one scale for both sides.
