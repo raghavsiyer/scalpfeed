@@ -23,8 +23,6 @@ internal readonly record struct VpocBar(float Left, float Right, long Session, f
 /// </summary>
 internal sealed class VpocView(Indicator owner)
 {
-    private static readonly Color Back = Color.FromArgb(225, 14, 14, 18);
-
     private VpocSettings settings;
     private VpocLook look;
     private VpocSource source;
@@ -96,7 +94,7 @@ internal sealed class VpocView(Indicator owner)
             }
 
             var latest = points[^1];
-            Draw(graphics, area, this.bars, this.look, $"VPOC {symbol.FormatPrice(latest.Poc)}", (float)converter.GetChartY(latest.Poc));
+            Draw(graphics, area, this.bars, this.look);
             this.LogOnce($"{symbol.Name} drawn {Math.Min(this.source.MarketReads, 2)}", () => $"{symbol.Name} VPOC {latest.Poc} value area {latest.Low} to {latest.High} on {time}, by {this.source.Step}, {this.Counted()}, {points.Length} points from " +
                 $"{DateTimeOffset.FromUnixTimeMilliseconds(points[0].SessionStartMs):MM-dd HH:mm} UTC, {this.bars.Count(b => !float.IsNaN(b.Poc))} of {this.bars.Count} bars on screen, in {ColorTranslator.ToHtml(this.look.Vpoc)} and {ColorTranslator.ToHtml(this.look.ValueArea)}");
         }
@@ -107,8 +105,11 @@ internal sealed class VpocView(Indicator owner)
         }
     }
 
-    /// <summary>The lines over the bars, and the label at labelY by the right edge when that's on the chart.</summary>
-    internal static void Draw(Graphics graphics, Rectangle area, IReadOnlyList<VpocBar> bars, VpocLook look, string label, float labelY)
+    /// <summary>
+    /// The lines over the bars. No label with the VPOC's price by the right edge (your choice, 2026-11-30): the axis side of
+    /// the chart was getting crowded.
+    /// </summary>
+    internal static void Draw(Graphics graphics, Rectangle area, IReadOnlyList<VpocBar> bars, VpocLook look)
     {
         var state = graphics.Save();
         try
@@ -126,20 +127,6 @@ internal sealed class VpocView(Indicator owner)
 
             using var pen = new Pen(look.Vpoc, look.VpocWidth) { LineJoin = LineJoin.Miter };
             Steps(graphics, area, bars, b => b.Poc, pen);
-
-            if (labelY < area.Top || labelY > area.Bottom)
-                return;
-
-            graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            using var font = new Font("Segoe UI", 8.25f, FontStyle.Regular);
-            using var centred = new StringFormat(StringFormat.GenericTypographic) { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
-            var size = graphics.MeasureString(label, font, PointF.Empty, centred);
-            var box = new RectangleF(area.Right - size.Width - 13, labelY - (size.Height / 2) - 1.5f, size.Width + 9, size.Height + 3);
-            box.Y = Math.Clamp(box.Y, area.Top, Math.Max(area.Top, area.Bottom - box.Height));
-            using var back = new SolidBrush(Back);
-            using var text = new SolidBrush(look.Vpoc);
-            graphics.FillRectangle(back, box);
-            graphics.DrawString(label, font, text, box, centred);
         }
         finally
         {
