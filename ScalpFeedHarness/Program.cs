@@ -1726,15 +1726,15 @@ void RunMacdV()
 }
 
 // The float from stockanalysis.com through Firecrawl, against canned answers: nothing is sent anywhere.
-// Each stock's country for the Float column (your request, 2026-11-30): the screener's monthly list, then batches.
+// Each stock's country for the Float column (your request, 2026-11-30): FMP's company profile, one call per stock, once.
 async Task RunCountry()
 {
-    Check(CountryCodes.Of("United States") == "US" && CountryCodes.Of("China") == "CN" && CountryCodes.Of("Hong Kong") == "HK" && CountryCodes.Of(" cayman islands ") == "KY"
-        && CountryCodes.Of("British Virgin Islands") == "VG" && CountryCodes.Of("Atlantis") == null && CountryCodes.Of(null) == null && CountryCodes.Of("") == null,
-        "country names as the site writes them to two letters; one it doesn't know, none");
-    Check(CountryFacts.WithCountry("3.9M", new("China", "CN", 0)) == "3.9M CN" && CountryFacts.WithCountry("", new("China", "CN", 0)) == "CN"
-        && CountryFacts.WithCountry("661K", null) == "661K" && CountryFacts.WithCountry("n/a", new(null, null, 0)) == "n/a",
+    Check(CountryFacts.WithCountry("3.9M", new("CN", 0)) == "3.9M CN" && CountryFacts.WithCountry("", new("CN", 0)) == "CN"
+        && CountryFacts.WithCountry("661K", null) == "661K" && CountryFacts.WithCountry("n/a", new(null, 0)) == "n/a",
         "the Float column: float then country, either alone, nothing for no country");
+    Check(new CountryFacts("CN", 0).Name == "China" && new CountryFacts("US", 0).Name == "United States" && new CountryFacts(null, 0).Name == null,
+        "Symbol Info's name for a code");
+    Check(CountrySource.FmpSymbol("BRK/B") == "BRK-B" && CountrySource.FmpSymbol("RETO") == "RETO", "FMP's names for share classes: BRK-B for BRK/B");
 
     string dir = Path.Combine(Path.GetTempPath(), "scalpfeed-country-" + Environment.ProcessId);
     Directory.CreateDirectory(dir);
@@ -1743,117 +1743,100 @@ async Task RunCountry()
         File.Delete(cachePath);
 
     var now = new DateTime(2026, 11, 30, 15, 0, 0, DateTimeKind.Utc);
-    string key = "fc-test";
-    var sent = new ConcurrentQueue<JsonNode>();
+    string key = "fmp-test";
+    var asked = new ConcurrentQueue<string>();
     var arrived = new ConcurrentQueue<string>();
-    int status = 200;
-    JsonObject Row(string symbol, string country) => new() { ["symbol"] = symbol, ["data"] = new JsonObject { ["country"] = country } };
-    string Answer(IEnumerable<JsonObject> rows, int? next, IEnumerable<string> missing = null) => new JsonObject
+    var answers = new ConcurrentDictionary<string, (int, string)>
     {
-        ["data"] = new JsonObject
-        {
-            ["alexandria"] = new JsonArray(new JsonObject
-            {
-                ["creditsCost"] = 5,
-                ["data"] = new JsonObject
-                {
-                    ["rows"] = new JsonArray(rows.Cast<JsonNode>().ToArray()),
-                    ["next_offset"] = next,
-                    ["missing_symbols"] = new JsonArray((missing ?? []).Select(s => (JsonNode)s).ToArray()),
-                },
-            }),
-        },
-    }.ToJsonString();
-    Task<(int, string)> Send(string k, string json, CancellationToken ct)
+        ["RETO"] = (200, """[{"symbol":"RETO","companyName":"ReTo Eco-Solutions, Inc.","country":"CN"}]"""),
+        ["TWG"] = (200, """[{"symbol":"TWG","country":"hk"}]"""),
+        ["BRK-B"] = (200, """[{"symbol":"BRK-B","country":"US"}]"""),
+        ["NOPE"] = (200, "[]"),
+        ["NOCTRY"] = (200, """[{"symbol":"NOCTRY","country":null}]"""),
+        ["ODD"] = (200, """[{"symbol":"ODD","country":"Atlantis"}]"""),
+        ["PREM"] = (402, """{"Error Message":"Premium Query Parameter"}"""),
+    };
+    Task<(int, string)> Fetch(string k, string symbol, CancellationToken ct)
     {
-        var options = JsonNode.Parse(json)["alexandria"]["options"];
-        sent.Enqueue(options);
-        if (status != 200)
-            return Task.FromResult((status, "{}"));
-        if (options["symbols"] is JsonArray symbols)
-        {
-            var asked = symbols.Select(s => (string)s).ToList();
-            var known = new Dictionary<string, string> { ["NEWCO"] = "Singapore", ["BRK.B"] = "United States" };
-            var rows = asked.Where(known.ContainsKey).Select(s => Row(s, known[s])).ToList();
-            return Task.FromResult(rows.Count == 0
-                ? (200, """{"data":{"alexandria":[{"creditsCost":5,"error":{"code":"not_found","message":"no listed symbols"}}]}}""")
-                : (200, Answer(rows, null, asked.Where(s => !known.ContainsKey(s)))));
-        }
-
-        return Task.FromResult((int?)options["offset"] == 0
-            ? (200, Answer([Row("AAPL", "United States"), Row("RETO", "China"), Row("CNET", "Hong Kong")], 3))
-            : (200, Answer([Row("TWG", "Hong Kong"), Row("XYZ", "Atlantis"), Row("NOCO", null)], null)));
+        asked.Enqueue(symbol);
+        return Task.FromResult(answers.GetValueOrDefault(symbol, (500, "oops")));
     }
 
-    using (var countries = new CountrySource(arrived.Enqueue, cachePath, Send, () => key, () => now, Timeout.InfiniteTimeSpan))
+    using (var countries = new CountrySource(arrived.Enqueue, cachePath, Fetch, () => key, () => now, Timeout.InfiniteTimeSpan, TimeSpan.Zero))
     {
+        foreach (string s in new[] { "RETO", "TWG", "BRK/B" })
+            countries.Want(s);
+        await countries.IdleAsync();
+        Check(countries.Get("RETO")?.Code == "CN" && countries.Get("TWG")?.Code == "HK" && countries.Get("BRK/B")?.Code == "US",
+            "each stock's two letters from its profile, in capitals");
+        Check(asked.Contains("BRK-B") && arrived.OrderBy(s => s).SequenceEqual(["BRK/B", "RETO", "TWG"]), "asked by FMP's name, and each row told");
+
+        asked.Clear();
         countries.Want("RETO");
-        countries.Want("NEWCO");
-        countries.Want("BRK/B");
-        await countries.TickAsync();
-        Check(sent.Count == 2 && sent.All(o => o["symbols"] == null && (int)o["limit"] == CountrySource.PageSize && (string)o["columns"][0] == "country"),
-            $"first, the whole list of stocks, page by page until there's no next page ({sent.Count} calls)");
-        Check(countries.Get("RETO")?.Code == "CN" && countries.Get("cnet")?.Code == "HK" && countries.Get("TWG")?.Code == "HK" && countries.Get("AAPL")?.Code == "US",
-            "each stock on the list with its country's two letters, whatever the case asked in");
-        Check(countries.Get("XYZ") is { Name: "Atlantis", Code: null, Known: false } && countries.Get("NOCO") is { Name: null, Known: false },
-            "a country with no code known, and a stock with none, show nothing");
-        Check(arrived.SequenceEqual(["RETO"]), $"only the stocks asked about are told, so their rows can show it ({string.Join(", ", arrived)})");
+        await countries.IdleAsync();
+        Check(asked.IsEmpty, "a country found isn't asked for again");
 
-        sent.Clear();
-        await countries.TickAsync();
-        Check(sent.IsEmpty, "the stocks the list hasn't got wait 30 seconds, for others to go with them");
-        now += CountrySource.BatchAfter;
-        await countries.TickAsync();
-        var batch = sent.Single();
-        Check(batch["symbols"].AsArray().Select(s => (string)s).OrderBy(s => s).SequenceEqual(["BRK.B", "NEWCO"]),
-            $"then one batch, by the site's names (BRK.B for BRK/B): {batch["symbols"].ToJsonString()}");
-        Check(countries.Get("NEWCO")?.Code == "SG" && countries.Get("BRK/B")?.Code == "US" && arrived.Contains("NEWCO") && arrived.Contains("BRK/B"),
-            "and their countries come, and their rows are told");
-
-        sent.Clear();
-        countries.Want("GONE");
-        now += CountrySource.BatchAfter;
-        await countries.TickAsync();
-        Check(sent.Count == 1 && countries.Get("GONE") is { Name: null, Known: false }, "a stock the screener doesn't list is kept as having no country");
-        sent.Clear();
-        countries.Want("GONE");
-        now += CountrySource.BatchAfter;
-        await countries.TickAsync();
-        Check(sent.IsEmpty, "and isn't asked about again within the week");
+        foreach (string s in new[] { "NOPE", "NOCTRY", "ODD", "PREM" })
+            countries.Want(s);
+        await countries.IdleAsync();
+        Check(new[] { "NOPE", "NOCTRY", "ODD", "PREM" }.All(s => countries.Get(s) is { Known: false }),
+            "no profile, no country, not a two-letter code, or not on the plan: kept as none");
+        asked.Clear();
+        countries.Want("NOPE");
+        await countries.IdleAsync();
+        Check(asked.IsEmpty, "and not asked for again within the week");
         now += CountrySource.AskAgainAfter;
-        countries.Want("GONE");
-        now += CountrySource.BatchAfter;
-        await countries.TickAsync();
-        Check(sent.Count == 1, "after a week it is");
+        countries.Want("NOPE");
+        await countries.IdleAsync();
+        Check(asked.SequenceEqual(["NOPE"]), "after a week it is");
 
-        sent.Clear();
-        now += CountrySource.RefreshEvery;
-        status = 402;
-        await countries.TickAsync();
-        Check(sent.Count == 1, "a month on, the list is asked for again");
-        sent.Clear();
-        await countries.TickAsync();
-        Check(sent.IsEmpty, "out of credits: nothing is asked for until the pause is over");
-        status = 200;
+        asked.Clear();
+        countries.Want("FLAKY");
+        await countries.IdleAsync();
+        countries.Want("FLAKY");
+        await countries.IdleAsync();
+        Check(asked.SequenceEqual(["FLAKY"]) && countries.Get("FLAKY") == null, "an error isn't kept, and isn't asked again for 10 minutes");
+        now += CountrySource.RetryAfterFailure;
+        answers["FLAKY"] = (200, """[{"country":"SG"}]""");
+        countries.Want("FLAKY");
+        await countries.IdleAsync();
+        Check(countries.Get("FLAKY")?.Code == "SG", "then it is, and comes");
+
+        asked.Clear();
+        answers["LIMIT"] = (429, "{}");
+        countries.Want("LIMIT");
+        await countries.IdleAsync();
+        countries.Want("LATER");
+        await countries.IdleAsync();
+        Check(asked.SequenceEqual(["LIMIT"]), "the day's calls used up: nothing more is asked for meanwhile");
+        answers["LIMIT"] = (200, """[{"country":"IL"}]""");
+        answers["LATER"] = (200, """[{"country":"JP"}]""");
         now += TimeSpan.FromHours(1);
-        await countries.TickAsync();
-        Check(sent.Count == 2, "and then the list comes");
+        countries.RetryHeld();
+        await countries.IdleAsync();
+        Check(countries.Get("LIMIT")?.Code == "IL" && countries.Get("LATER")?.Code == "JP", "an hour on, what waited is asked for");
     }
 
-    sent.Clear();
-    using (var reopened = new CountrySource(null, cachePath, Send, () => key, () => now, Timeout.InfiniteTimeSpan))
+    asked.Clear();
+    using (var reopened = new CountrySource(null, cachePath, Fetch, () => key, () => now, Timeout.InfiniteTimeSpan, TimeSpan.Zero))
     {
         reopened.Want("RETO");
-        await reopened.TickAsync();
-        Check(reopened.Get("RETO")?.Code == "CN" && reopened.Get("NEWCO")?.Code == "SG" && sent.IsEmpty, "the cache file reads back, so a restart asks for nothing");
+        await reopened.IdleAsync();
+        Check(reopened.Get("RETO")?.Code == "CN" && reopened.Get("NOPE") is { Known: false } && asked.IsEmpty, "the cache file reads back, so a restart asks for nothing");
     }
 
-    sent.Clear();
     string nokeyPath = Path.Combine(dir, "nokey.json");
-    using (var nokey = new CountrySource(null, nokeyPath, Send, () => null, () => now, Timeout.InfiniteTimeSpan))
+    string noKey = null;
+    using (var nokey = new CountrySource(null, nokeyPath, Fetch, () => noKey, () => now, Timeout.InfiniteTimeSpan, TimeSpan.Zero))
     {
-        await nokey.TickAsync();
-        Check(sent.IsEmpty && nokey.Get("RETO") == null, "no Firecrawl key: nothing is asked for");
+        asked.Clear();
+        nokey.Want("TWG");
+        await nokey.IdleAsync();
+        Check(asked.IsEmpty && nokey.Get("TWG") == null, "no FMP key: nothing is asked for");
+        noKey = key;
+        nokey.RetryHeld();
+        await nokey.IdleAsync();
+        Check(nokey.Get("TWG")?.Code == "HK", "once the key's there, what waited is asked for");
     }
 
     Directory.Delete(dir, true);

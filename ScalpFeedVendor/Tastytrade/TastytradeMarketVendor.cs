@@ -438,8 +438,8 @@ internal sealed class TastytradeMarketVendor : Vendor, IFeedSink
             items.Add(FloatItem("floatFetched", "Float fetched", fetched, 30));
         }
 
-        if (this.countries?.Get(symbol) is { Name: not null } country)
-            items.Add(FloatItem("country", "Country", country.Code == null ? country.Name : $"{country.Name} ({country.Code})", 40));
+        if (this.countries?.Get(symbol) is { Known: true } country)
+            items.Add(FloatItem("country", "Country", $"{country.Name} ({country.Code})", 40));
 
         return items.Count > 0 ? items : null;
     }
