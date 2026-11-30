@@ -240,10 +240,10 @@ public sealed class KeyMovingAverages : Indicator
     })]
     public int DepthLadderColours = DepthLadderMinuteVolume;
 
-    // A quarter of the minute's volume (your choice, 2026-11-30, after the whole minute's and then half the same day). A
-    // new name each time, so a workspace that saved an earlier default doesn't keep it.
-    [InputParameter("Depth ladder full colour at (part of the last minute's volume)", 140, 0.05, 20, 0.05, 2)]
-    public double DepthLadderVolumeMultiple = 0.25;
+    // 5% of the minute's volume, as the tape's big print (your choice, 2026-11-30, after the whole minute's, half and a
+    // quarter the same day). A new name each time, so a workspace that saved an earlier default doesn't keep it.
+    [InputParameter("Depth ladder full colour at (share of the last minute's volume)", 140, 0.01, 20, 0.01, 2)]
+    public double DepthLadderVolumeMultiple = 0.05;
 
     [InputParameter("Depth ladder tier: under $1, full colour at (shares)", 132, 100, 100_000_000, 100, 0)]
     public int DepthLadderUnder1 = 50_000;
@@ -502,7 +502,7 @@ public sealed class KeyMovingAverages : Indicator
                 Math.Max(20, this.DepthLadderWidth),
                 this.DepthLadderColours,
                 [(1, this.DepthLadderUnder1), (5, this.DepthLadderUnder5), (20, this.DepthLadderUnder20), (double.PositiveInfinity, this.DepthLadderOver20)],
-                Math.Max(0.05, this.DepthLadderVolumeMultiple),
+                Math.Max(0.01, this.DepthLadderVolumeMultiple),
                 this.DepthLadderBid,
                 this.DepthLadderAsk,
                 this.DepthLadderSizes));
