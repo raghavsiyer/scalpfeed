@@ -413,7 +413,9 @@ internal sealed class TastytradeMarketVendor : Vendor, IFeedSink
             NotionalValueStep = 1,
             AllowCalculateRealtimeChange = false,
             AllowCalculateRealtimeVolume = false,
-            AllowCalculateRealtimeTicks = true,
+
+            // The Ticks column is trades a minute from tastytrade's tape (TradeRate), so Quantower doesn't add its own count.
+            AllowCalculateRealtimeTicks = false,
             AllowCalculateRealtimeTrades = true,
             QuoteDelay = this.currentToken is { IsRealTime: false } ? TimeSpan.FromTicks(DelayedFeedTicks) : TimeSpan.Zero,
             SymbolAdditionalInfo = this.FloatInfo(info.Symbol),
@@ -600,8 +602,15 @@ internal sealed class TastytradeMarketVendor : Vendor, IFeedSink
         bool any = state.QuoteOn || state.LastOn;
         if (!any)
             state.TradeTimeCurrent = false;
+
+        // Every row gets tastytrade's tape, charted or not, for its trades a minute (TradeRate); only a symbol
+        // whose Last is on puts it on a tape.
+        if (any)
+            state.Trades.Start(Environment.TickCount64);
+        else
+            state.Trades.Stop();
         this.book.Set(new FeedKey("Quote", streamer), state.QuoteOn);
-        this.book.Set(new FeedKey("TimeAndSale", streamer), state.LastOn);
+        this.book.Set(new FeedKey("TimeAndSale", streamer), any);
         this.book.Set(new FeedKey("Trade", streamer), any);
         this.book.Set(new FeedKey("Summary", streamer), any);
 
@@ -704,6 +713,21 @@ internal sealed class TastytradeMarketVendor : Vendor, IFeedSink
             return;
 
         var state = StateOf(row, this);
+
+        // A row that isn't charted has tastytrade's tape only for its trades a minute: counted, never shown.
+        if (!state.LastOn)
+        {
+            this.printsSeen = true;
+            if (row.Index == 0 || row.Index != state.LastPrintIndex)
+            {
+                state.LastPrintIndex = row.Index;
+                CountTrade(state, row);
+            }
+
+            this.MaybePushDayBar(state, row.ArrivalUtcTicks);
+            return;
+        }
+
         if (!PrintFilter.Shows(row, state.LastPrice))
         {
             if (row.NormalOddLot)
@@ -727,6 +751,7 @@ internal sealed class TastytradeMarketVendor : Vendor, IFeedSink
         if (row.Index != 0 && row.Index == state.LastPrintIndex)
             return;
         state.LastPrintIndex = row.Index;
+        CountTrade(state, row);
 
         // Overnight prints (code O) aren't on IBKR's SMART tape, so they show whichever tape is on.
         // Late reports can't show IBKR's tape has stopped, so only a fresh print starts its clock.
@@ -795,6 +820,16 @@ internal sealed class TastytradeMarketVendor : Vendor, IFeedSink
     }
 
     private static long ToUtcTicks(long unixMs) => DateTime.UnixEpoch.Ticks + (unixMs * TimeSpan.TicksPerMillisecond);
+
+    /// <summary>
+    /// Counts a print toward the row's trades a minute: round lots only (validTick, as a chart's candles count), and
+    /// only one made in the last minute, so a report that comes in late doesn't count as a trade now.
+    /// </summary>
+    private static void CountTrade(SymbolState state, FeedRow row)
+    {
+        if (row.ValidTick && row.ArrivalUtcTicks - ToUtcTicks(row.Time) < TradeRate.WindowMs * TimeSpan.TicksPerMillisecond)
+            state.Trades.OnPrint(Environment.TickCount64);
+    }
 
     /// <summary>On IBKR's receive thread: a print for this symbol's tape.</summary>
     private void OnIbkrPrint(SymbolState state, double price, double size, long utcTicks, double bid, double ask, bool roundLot, bool reopening) =>
@@ -950,6 +985,15 @@ internal sealed class TastytradeMarketVendor : Vendor, IFeedSink
             day => averages?.DayVolume(state.Streamer, day) ?? double.NaN, new DateTime(nowTicks, DateTimeKind.Utc));
         if (!double.IsNaN(todRvol))
             bar.OpenInterest = Math.Round(todRvol, 2);
+
+        // Trades a minute (your request, 2026-11-29): the round-lot prints on tastytrade's tape in the last 60 seconds, in
+        // the Ticks column (your choice over Trades), a whole number. The plugin never filled it before, and Quantower's own
+        // count is off. Blank for a row's first 15 seconds (TradeRate). Housekeeping sends the row again each second the
+        // number moves (RefreshTradeRates), since a stock that stops trading sends nothing new.
+        long trades = state.Trades.PerMinute(Environment.TickCount64);
+        if (trades >= 0)
+            bar.Ticks = trades;
+        Volatile.Write(ref state.TradesShown, trades);
 
         // During a halt, what the depth's Res row shows (your request, 2026-11-17): the reopening auction's price as
         // the mark price and the seconds until the reopening as the mark size, for the IBKR Halts list. Each blank
@@ -1244,6 +1288,7 @@ internal sealed class TastytradeMarketVendor : Vendor, IFeedSink
             this.CheckLag();
             this.CheckToken(link);
             this.WantAverages();
+            this.RefreshTradeRates();
             this.WriteStats(link);
         }
         catch (Exception ex)
@@ -1403,6 +1448,21 @@ internal sealed class TastytradeMarketVendor : Vendor, IFeedSink
         {
             if (state.QuoteOn)
                 this.WantVolumes(state.Streamer);
+        }
+    }
+
+    /// <summary>
+    /// Each second: a row whose trades a minute have moved goes out again. Prints falling out of the minute change the
+    /// number with nothing arriving, and a stock that stops trading sends nothing that would push its row.
+    /// </summary>
+    private void RefreshTradeRates()
+    {
+        long nowMs = Environment.TickCount64;
+        foreach (var state in this.statesByStreamer.Values)
+        {
+            long trades = state.Trades.PerMinute(nowMs);
+            if (trades >= 0 && trades != Volatile.Read(ref state.TradesShown))
+                this.PushDayBarNow(state.Streamer);
         }
     }
 

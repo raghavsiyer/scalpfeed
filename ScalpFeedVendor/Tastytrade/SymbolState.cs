@@ -58,6 +58,11 @@ internal sealed class SymbolState
 
     // The row's Mark size shows its last move in the gainers scan, so it's cleared once the stock leaves the list.
     public volatile bool ClimbShown;
+
+    // Round-lot prints on tastytrade's tape in the last minute, for the row's Ticks column (TradeRate), and what the
+    // row last showed (-1 blank), so housekeeping sends the row again when the minute moves on with nothing new.
+    public readonly TradeRate Trades = new();
+    public long TradesShown = -1;
     public double LuldLoggedLower = double.NaN;
     public double LuldLoggedUpper = double.NaN;
 

@@ -274,6 +274,9 @@ switch (args[0])
     case "ranks":
         RunRanks();
         break;
+    case "traderate":
+        RunTradeRate();
+        break;
     case "rvol":
         await RunRvol(args[1..]);
         break;
@@ -2015,6 +2018,38 @@ void RunRanks()
     for (int t = 304; t <= 610; t += 2)
         ranks.Record(new[] { "NEWZ", "SEAT", "CHSN", "VIVS" }, Sec(t));
     Check(ranks.Change("newz", Sec(610)) == 0 && ranks.Change("CHSN", Sec(610)) == 0, "5 minutes of the same order: 0, whatever the case");
+}
+
+// Trades a minute from tastytrade's prints (TradeRate). Times in milliseconds, as Environment.TickCount64.
+void RunTradeRate()
+{
+    var rate = new TradeRate();
+    long Ms(double s) => 1_000_000 + (long)(s * 1000);
+    Check(rate.PerMinute(Ms(0)) == -1, "tape not on: blank");
+    rate.OnPrint(Ms(0));
+    Check(rate.PerMinute(Ms(1)) == -1, "a print before the tape is on doesn't count, and it's still blank");
+    rate.Start(Ms(0));
+    for (int i = 0; i < 10; i++)
+        rate.OnPrint(Ms(i + 0.5));
+    Check(rate.PerMinute(Ms(10)) == -1, "under 15 seconds on: blank");
+    for (int i = 10; i < 20; i++)
+        rate.OnPrint(Ms(i + 0.5));
+    Check(rate.PerMinute(Ms(20)) == 60, $"in the first minute, the prints so far scaled to a minute: 20 in 20 s is 60 ({rate.PerMinute(Ms(20))})");
+    Check(rate.PerMinute(Ms(30)) == 40, $"with nothing new, the time still runs: 20 in 30 s is 40 ({rate.PerMinute(Ms(30))})");
+    rate.Start(Ms(30));
+    Check(rate.PerMinute(Ms(30)) == 40, "turning the tape on again while it's on changes nothing");
+    for (int i = 20; i < 60; i++)
+        rate.OnPrint(Ms(i + 0.5));
+    Check(rate.PerMinute(Ms(60)) == 60, $"a print a second for a minute: 60 ({rate.PerMinute(Ms(60))})");
+    Check(rate.PerMinute(Ms(70.5)) == 49, $"the prints older than a minute drop out each second, with nothing new: 49 at 70.5 s ({rate.PerMinute(Ms(70.5))})");
+    Check(rate.PerMinute(Ms(200)) == 0, "a stock that stops trading falls to 0");
+    for (int i = 0; i < 300; i++)
+        rate.OnPrint(Ms(300 + i * 0.1));
+    Check(rate.PerMinute(Ms(330)) == 300, $"10 prints a second for 30 s: 300 ({rate.PerMinute(Ms(330))})");
+    rate.Stop();
+    Check(rate.PerMinute(Ms(331)) == -1, "turned off: blank");
+    rate.Start(Ms(400));
+    Check(rate.PerMinute(Ms(420)) == 0, "on again: counts afresh, 0 with no prints after 20 s");
 }
 
 // Depth pacing against a stand-in for Gateway, so it takes no real slots and can't disturb Quantower.
