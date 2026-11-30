@@ -23,7 +23,7 @@ internal static class DepthLadderScale
 /// The market depth as a ladder at the chart's right edge (your request, 2026-11-30): each price's bids or asks as a bar
 /// at that price, longer and stronger the larger it is, on one scale for both sides (DepthLadder), with its size in
 /// hundreds as the Market Depth panel shows it. By default the scale is the shares traded in the last minute, from the
-/// chart's prints (Symbol.NewLast), so a level holding half a minute's trading is full colour (your choices, the same day). Rows are the same ones the panel gets from the plugin, its venue rows
+/// chart's prints (Symbol.NewLast), so a level holding a quarter of a minute's trading is full colour (your choices, the same day). Rows are the same ones the panel gets from the plugin, its venue rows
 /// added up by price, without the Res and LULD marker rows.
 ///
 /// It reads the depth Quantower already keeps for the chart's stock and never asks for depth itself: the hotkeys trade
