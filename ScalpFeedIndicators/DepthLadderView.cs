@@ -210,19 +210,17 @@ internal sealed class DepthLadderView(Indicator owner)
                 graphics.FillRectangle(fill, right - width, y - (height / 2), width, height);
         }
 
-        // The sizes, whatever the bars' height: from the best price out, each with room from the last so none overlap,
-        // on a dark backing so they read over thin bars and candles (DepthLadder.Labelled).
+        // The sizes, whatever the bars' height: from the best price out, each with room from the last so none overlap
+        // (DepthLadder.Labelled). No backing behind them (your choice, 2026-11-30).
         if (!settings.Sizes)
             return;
 
         float labelHeight = this.font.GetHeight(graphics);
-        using var backing = new SolidBrush(Color.FromArgb(150, 16, 18, 22));
         foreach (int i in DepthLadder.Labelled(ys, labelHeight, area.Top, area.Bottom))
         {
             string size = DepthLadder.Hundreds(rows[i].Shares).ToString("#,0");
             var measured = graphics.MeasureString(size, this.font);
             float x = right - measured.Width - 2, top = ys[i] - (measured.Height / 2);
-            graphics.FillRectangle(backing, x, top + 1, measured.Width, measured.Height - 2);
             graphics.DrawString(size, this.font, text, x, top);
         }
     }
