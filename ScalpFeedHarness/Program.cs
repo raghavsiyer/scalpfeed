@@ -290,6 +290,9 @@ switch (args[0])
     case "traderate":
         RunTradeRate();
         break;
+    case "competing":
+        await RunCompetingRetry();
+        break;
     case "depthladder":
         RunDepthLadder();
         break;
@@ -2155,6 +2158,44 @@ void RunTradeRate()
     Check(rate.PerMinute(Ms(331)) == -1, "turned off: blank");
     rate.Start(Ms(400));
     Check(rate.PerMinute(Ms(420)) == 0, "on again: counts afresh, 0 with no prints after 20 s");
+}
+
+// Quotes IBKR refuses while the login is open elsewhere (10197) are asked for again; other refusals aren't. Against a
+// stand-in for Gateway, with the retry every second instead of every 30.
+async Task RunCompetingRetry()
+{
+    using var gateway = new FakeGateway();
+    var sink = new IbkrTestSink();
+    var client = new IbkrClient(new IbkrConfig(true, "127.0.0.1", gateway.Port, 1, false)) { CompetingRetryEvery = TimeSpan.FromSeconds(1) };
+    client.SetSink(sink);
+    client.Start();
+    await Until(() => client.State == IbkrState.Live, 10_000);
+    Check(client.State == IbkrState.Live, "the client goes live against the stand-in");
+
+    int Asked(string symbol) => gateway.MarketDataRequests.Count(r => r.Symbol == symbol && r.Exchange == "SMART");
+    int LastId(string symbol) => gateway.MarketDataRequests.Last(r => r.Symbol == symbol && r.Exchange == "SMART").Id;
+    client.SetQuote("COMP", true);
+    client.SetQuote("PART", true);
+    await Until(() => Asked("COMP") == 1 && Asked("PART") == 1, 5_000);
+    int first = LastId("COMP");
+    gateway.SendError(first, 10197, "No market data during competing live session");
+    gateway.SendError(LastId("PART"), 10090, "Part of requested market data is not subscribed. Subscription-independent ticks are still active.PART AMEX/Auction:225");
+    await Until(() => Asked("COMP") >= 2, 5_000);
+    Check(Asked("COMP") >= 2 && LastId("COMP") != first, $"a quote refused for a competing session is asked for again, under a new id ({Asked("COMP")} asks)");
+    Check(sink.Problems.Any(p => p.StartsWith("COMP Quote 10197")), "the bridge still hears the refusal, so its warning can say why");
+
+    gateway.SendError(LastId("COMP"), 10197, "No market data during competing live session");
+    int afterSecond = Asked("COMP");
+    await Until(() => Asked("COMP") > afterSecond, 5_000);
+    Check(Asked("COMP") > afterSecond, "refused again, it's asked for again on the next round");
+
+    gateway.SendSmartQuote("COMP", 1.20, 500, 1.21, 300);
+    await Task.Delay(300);
+    int quoting = Asked("COMP");
+    await Task.Delay(2_500);
+    Check(Asked("COMP") == quoting, $"once it quotes, it isn't asked for again ({quoting} then {Asked("COMP")})");
+    Check(Asked("PART") == 1, "a quote refused for anything else (10090 here) isn't asked for again");
+    await client.StopAsync();
 }
 
 // Depth pacing against a stand-in for Gateway, so it takes no real slots and can't disturb Quantower.
@@ -5638,6 +5679,10 @@ internal sealed class FakeGateway : IDisposable
         int id = this.MarketDataRequests.Last(r => r.Symbol == symbol && r.Exchange == "SMART").Id;
         this.Send($"45\06\0{id}\049\0{value}\0");
     }
+
+    /// <summary>A bid and ask on the symbol's latest SMART quote request.</summary>
+    public void SendSmartQuote(string symbol, double bid, double bidSize, double ask, double askSize) =>
+        this.SendQuote(this.MarketDataRequests.Last(r => r.Symbol == symbol && r.Exchange == "SMART").Id, bid, bidSize, ask, askSize);
 
     public void SendVenueQuote(string symbol, string exchange, double bid, double bidSize, double ask, double askSize)
     {

@@ -252,11 +252,22 @@ internal sealed class IbkrClient
     /// <summary>What decides the session for the scan. The harness sets it; FeedClock won't stray that far.</summary>
     public Func<DateTime> ScanClock { get; set; } = () => DateTime.UtcNow;
 
+    /// <summary>
+    /// How often streams refused for a competing session (10197, 10189) are asked for again: they come back once the
+    /// login elsewhere is closed, and nothing else would ask for them on this connection. Shorter in the harness.
+    /// </summary>
+    public TimeSpan CompetingRetryEvery { get; init; } = TimeSpan.FromSeconds(30);
+
     private const string ClientVersions = "v100..176";
     private const int FlushDelayMs = 20;
     private const int AllLast = 2;
     private const int TooManyDepthRequests = 309;
     private const int TooManyTapeRequests = 10190;
+
+    // IBKR's refusals while the same login is open elsewhere (2026-11-30, after a login on another device to resubscribe):
+    // no market data during a competing live session, and no tick-by-tick while a session is on another IP address.
+    public const int CompetingLiveSession = 10197;
+    public const int TapeFromAnotherAddress = 10189;
     private const int NothingToCancel = 310;
 
     // Shared with real historical data failures, so it's only ignored on a scan's id.
@@ -306,6 +317,8 @@ internal sealed class IbkrClient
     private readonly ConcurrentQueue<string> quoteStops = new();
     private readonly ConcurrentDictionary<string, DateTime> slotRetryUntilUtc = new();
     private readonly ConcurrentDictionary<FeedKey, bool> slotRefusalsLogged = new();
+    private readonly ConcurrentDictionary<FeedKey, bool> competingLogged = new();
+    private DateTime nextCompetingRetryUtc;
     private readonly List<Stream> dirtyQuotes = new();
     private readonly List<Stream> dirtyDepth = new();
     private readonly List<IbkrDepthRow> topBids = new();
@@ -768,6 +781,33 @@ internal sealed class IbkrClient
         catch (Exception ex) when (ex is IOException or ObjectDisposedException or InvalidOperationException or OperationCanceledException)
         {
             Log.Info($"[ibkr] slot retry failed: {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// Asks again for every stream IBKR refused for a competing session: once the login elsewhere is closed, they come
+    /// back without a reconnect. Each under a new id, as Gateway treats a refused one as taken.
+    /// </summary>
+    private async Task RetryCompetingAsync()
+    {
+        try
+        {
+            var refused = this.streams.Values.Where(s => s.Competing && s.Failed).OrderBy(s => s.Id).ToList();
+            if (refused.Count == 0)
+                return;
+
+            Log.Info($"[ibkr] asking again for {refused.Count} streams IBKR refused while the login was open elsewhere");
+            foreach (var stream in refused)
+            {
+                if (!this.streamsByKey.TryGetValue(stream.Key, out var current) || !ReferenceEquals(current, stream))
+                    continue;
+                this.streams.TryRemove(stream.Id, out _);
+                await this.RequestAsync(stream.Key).ConfigureAwait(false);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or ObjectDisposedException or InvalidOperationException or OperationCanceledException)
+        {
+            Log.Info($"[ibkr] competing-session retry failed: {ex.Message}");
         }
     }
 
@@ -1419,6 +1459,7 @@ internal sealed class IbkrClient
         if (this.state != IbkrState.Live)
         {
             this.liveSinceUtc = DateTime.UtcNow;
+            this.competingLogged.Clear();
             this.SetState(IbkrState.Live, "data is flowing");
         }
     }
@@ -1540,12 +1581,19 @@ internal sealed class IbkrClient
 
         // Each retry is refused the same way, and one line says it.
         bool slotRefusal = code is TooManyDepthRequests or TooManyTapeRequests;
+        bool competing = code is CompetingLiveSession or TapeFromAnotherAddress;
         if (slotRefusal)
+        {
             stream.WaitingForSlot = true;
+        }
         else
+        {
+            stream.Competing = competing;
             stream.Failed = true;
+        }
 
-        if (!slotRefusal || this.slotRefusalsLogged.TryAdd(stream.Key, true))
+        // A competing session's refusals come back on every retry, so each stream says it once until data flows again.
+        if (slotRefusal ? this.slotRefusalsLogged.TryAdd(stream.Key, true) : !competing || this.competingLogged.TryAdd(stream.Key, true))
             Log.Info($"[ibkr] {stream.Key.Symbol} {stream.Key.EventType} problem {code}: {Clip(message)}");
 
         // A venue that fails leaves the book, and the rest of the book stays.
@@ -1580,6 +1628,12 @@ internal sealed class IbkrClient
                 {
                     if (occasional || (this.slotRetryUntilUtc.TryGetValue(feed, out var until) && slotClock < until))
                         _ = this.RetryWaitingAsync(feed);
+                }
+
+                if (slotClock >= this.nextCompetingRetryUtc)
+                {
+                    this.nextCompetingRetryUtc = slotClock + this.CompetingRetryEvery;
+                    _ = this.RetryCompetingAsync();
                 }
             }
 
@@ -1647,6 +1701,9 @@ internal sealed class IbkrClient
         public bool IsDirty;
         public long DueStamp;
         public volatile bool Failed;
+
+        /// <summary>Refused for a competing session (10197, 10189), so asked for again every CompetingRetryEvery.</summary>
+        public volatile bool Competing;
         public volatile bool WaitingForSlot;
         public volatile bool DepthQueued;
         public bool HasBook;

@@ -32,6 +32,7 @@ internal sealed class IbkrBridge : IIbkrSink
 
     // Quantower builds a new vendor for every reconnect, so these outlive any one instance.
     private static volatile bool lossAnnounced;
+    private static volatile bool competingAnnounced;
     private static long tooFar;
     private static long reportedAlreadyShown;
     private static long reportedAdded;
@@ -186,6 +187,7 @@ internal sealed class IbkrBridge : IIbkrSink
         if (current.State == IbkrState.Live)
         {
             this.notLiveSinceUtc = default;
+            competingAnnounced = false;
             if (lossAnnounced)
             {
                 lossAnnounced = false;
@@ -413,6 +415,16 @@ internal sealed class IbkrBridge : IIbkrSink
 
     public void OnIbkrProblem(string symbol, string feed, int code, string message)
     {
+        // IBKR sends nothing while the same login is open elsewhere, which "Gateway isn't answering" doesn't explain (the
+        // user's login on another device to resubscribe, 2026-11-30). Said once until IBKR's data flows again; the client
+        // asks again every 30 seconds, so it comes back by itself.
+        if ((code is IbkrClient.CompetingLiveSession or IbkrClient.TapeFromAnotherAddress) && !competingAnnounced)
+        {
+            competingAnnounced = true;
+            Log.Info($"[ibkr] warning: IBKR refuses data while the login is open elsewhere ({code})");
+            this.push(MessageDealTicket.CreateRefuseDealTicket(Header, "IBKR is sending no market data: your IBKR login is open somewhere else (the phone app, the website or TWS). Log out there and IBKR's quotes, depth and tape come back within 30 seconds. tastytrade's data is unaffected."));
+        }
+
         if (!this.statesByIbkr.TryGetValue(symbol, out var state))
             return;
 
