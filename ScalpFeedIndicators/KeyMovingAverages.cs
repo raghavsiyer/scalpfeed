@@ -230,15 +230,15 @@ public sealed class KeyMovingAverages : Indicator
     [InputParameter("Depth ladder (while this stock's Market Depth is open)", 130)]
     public bool ShowDepthLadder = true;
 
-    // The last minute's volume by default (your choice, 2026-11-30, after the largest size on either side the same day).
-    // A new name, not "Depth ladder full colour at": workspaces may have saved that with the old default.
-    [InputParameter("Depth ladder colours relative to", 131, variants: new object[]
+    // The stock's price tier by default (your choice, 2026-11-30, after the largest size on either side and then the last
+    // minute's volume the same day). A new name each time, so a workspace that saved an earlier default doesn't keep it.
+    [InputParameter("Depth ladder colour scale", 131, variants: new object[]
     {
+        "A size for the stock's price tier", DepthLadderTiers,
         "The last minute's traded volume", DepthLadderMinuteVolume,
         "The largest size on either side", DepthLadderLargest,
-        "A size for the stock's price tier", DepthLadderTiers,
     })]
-    public int DepthLadderColours = DepthLadderMinuteVolume;
+    public int DepthLadderColours = DepthLadderTiers;
 
     // 10% of the minute's volume, as the tape's big print (your choice, 2026-11-30, after the whole minute's, half, a
     // quarter and 5% the same day). A new name each time, so a workspace that saved an earlier default doesn't keep it.
