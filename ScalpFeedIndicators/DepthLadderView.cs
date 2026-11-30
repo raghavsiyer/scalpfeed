@@ -140,6 +140,9 @@ internal sealed class DepthLadderView(Indicator owner)
             this.minute.Add(Environment.TickCount64, last.Size);
             this.pace.AddPrint(RangeBars.Ms(last.Time), last.Size);
             this.watch.Print(Environment.TickCount64, last.Price, last.Size);
+            if (this.Fresh())
+                LadderRecorder.Print(from.Name, this, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+                    () => FormattableString.Invariant($"{RangeBars.Ms(last.Time)},{last.Price},{last.Size},{last.AggressorFlag},{last.Buyer}"));
             this.dirty = true;
         }
     }
@@ -208,6 +211,7 @@ internal sealed class DepthLadderView(Indicator owner)
         try
         {
             this.ReadBars();
+            LadderRecorder.Flush();
         }
         catch (Exception)
         {
@@ -267,6 +271,11 @@ internal sealed class DepthLadderView(Indicator owner)
                 };
             if (double.IsNaN(fullAt))
                 return;
+
+            // For the diagnostic, while it's on (LadderRecorder).
+            static string Side(List<DepthLadder.Row> rows) => string.Join(";", rows.Take(15).Select(r => FormattableString.Invariant($"{r.Price}:{r.Shares}")));
+            LadderRecorder.Book(stock.Name, this, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+                () => FormattableString.Invariant($"{pace.PerSecond:0},{pace.LongPerSecond:0},{pace.ShortPerSecond:0},{pace.Scale:0.###},") + $"{Side(bids)},{Side(asks)}");
 
             Func<double, double> strength = timed
                 ? shares => DepthLadder.LogStrength(shares, faintAt, fullAt)
