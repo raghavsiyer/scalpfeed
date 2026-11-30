@@ -70,6 +70,12 @@ internal sealed class VpocSource
     /// <summary>Not changed once set: a new array takes its place.</summary>
     public VpocPoint[] Points => Volatile.Read(ref this.points);
 
+    /// <summary>
+    /// The connection's name for the stock charted last, or null with no VPOC on any chart. The depth ladder reads its
+    /// bars again only for this one, for the same reason.
+    /// </summary>
+    public static string Latest => Volatile.Read(ref latest);
+
     /// <summary>The connection that's loaded can send the rows.</summary>
     public static bool Offered => VolumeAtPriceShare.Offered != null;
 

@@ -97,6 +97,14 @@ internal static class DepthLadder
         fullAt > 0 && shares > 0 ? Math.Min(1, shares / fullAt) : 0;
 
     /// <summary>
+    /// How strongly a row is coloured on a log scale (your choice, 2026-11-30, with time to clear): 0 at faintAt shares
+    /// or less, 1 at fullAt or more, and each doubling between adds the same. Sizes in a book run over orders of
+    /// magnitude, so on a straight scale one big level squashes the rest into slivers.
+    /// </summary>
+    public static double LogStrength(double shares, double faintAt, double fullAt) =>
+        shares > 0 && faintAt > 0 && fullAt > faintAt ? Math.Clamp(Math.Log(shares / faintAt) / Math.Log(fullAt / faintAt), 0, 1) : 0;
+
+    /// <summary>
     /// The price step a row stands for, as the plugin's price bands show prices (PriceBands.DisplayLines): $0.0001 under
     /// 10 cents, $0.001 to a dollar, a cent from a dollar up. Every bar is one step tall (your choice, 2026-11-30), where
     /// it was as tall as the gap to its neighbours, so close sub-penny levels made some thin.
@@ -127,6 +135,136 @@ internal static class DepthLadder
 
     /// <summary>A row's size as the Market Depth panel reads it: whole hundreds, at least 1.</summary>
     public static double Hundreds(double shares) => Math.Max(1, Math.Floor(shares / SharesPerUnit));
+}
+
+/// <param name="PerSecond">The pace: the faster of the two, NaN with neither or nothing traded.</param>
+/// <param name="LongPerSecond">The last 5 whole minutes' average from the bars, NaN without them.</param>
+/// <param name="ShortPerSecond">The last minute's from the tape, brought up to the market's, NaN without it.</param>
+/// <param name="Scale">What the tape's shares were multiplied by: the market's volume over the tape's, or 1.</param>
+internal readonly record struct PaceRead(double PerSecond, double LongPerSecond, double ShortPerSecond, double Scale);
+
+/// <summary>
+/// How fast the stock is trading in shares a second, for the depth ladder's time to clear (your choice, 2026-11-30): the
+/// faster of the last minute's pace and the last 5 whole minutes' average, so a surge shows at once and a quiet minute
+/// doesn't make every level look like a wall. The 5 minutes come from IBKR's 1-minute bars, the whole market's volume,
+/// read when the chart first paints, so there's no wait for the tape. The last minute comes from the chart's prints
+/// (RollingVolume), which are only part of the market's volume (tastytrade's Nasdaq and off-exchange prints, about 60%,
+/// odd lots and all), so they're brought up to the market's by how the two compare over the same whole minutes, once
+/// there are 3 of those; 1 until then. Times are UTC milliseconds. Nothing here needs Quantower. Locks for itself.
+/// </summary>
+internal sealed class TradingPace
+{
+    public const long MinuteMs = 60_000;
+    public const int LongMinutes = 5;
+    public const int CompareMinutes = 3;
+    public const long StaleMs = 10 * MinuteMs;
+    public const double LeastScale = 0.5;
+    public const double MostScale = 5;
+    private const long KeepMs = 20 * MinuteMs;
+
+    private readonly object gate = new();
+    private readonly SortedDictionary<long, double> bars = new();
+    private readonly SortedDictionary<long, double> tape = new();
+    private long barsToMs = long.MinValue;
+    private long tapeFromMs = long.MaxValue;
+
+    public static long MinuteOf(long ms) => (long)Math.Floor((double)ms / MinuteMs) * MinuteMs;
+
+    /// <summary>Forgets the last stock's. The tape has every print from the next whole minute on.</summary>
+    public void Start(long nowMs)
+    {
+        lock (this.gate)
+        {
+            this.bars.Clear();
+            this.tape.Clear();
+            this.barsToMs = long.MinValue;
+            this.tapeFromMs = MinuteOf(nowMs) + (nowMs % MinuteMs == 0 ? 0 : MinuteMs);
+        }
+    }
+
+    /// <summary>A print on the chart's tape, at its exchange time.</summary>
+    public void AddPrint(long printMs, double shares)
+    {
+        if (!(shares > 0))
+            return;
+
+        lock (this.gate)
+        {
+            long minute = MinuteOf(printMs);
+            this.tape[minute] = this.tape.GetValueOrDefault(minute) + shares;
+            Prune(this.tape, minute - KeepMs);
+        }
+    }
+
+    /// <summary>
+    /// The market's minute bars read from fromMs to toMs, a whole minute, all in before toMs: a minute in that span
+    /// with no bar traded nothing. Bars from toMs on, still forming, are left out.
+    /// </summary>
+    public void SetBars(IEnumerable<(long StartMs, double Volume)> read, long fromMs, long toMs)
+    {
+        lock (this.gate)
+        {
+            foreach (long minute in this.bars.Keys.Where(m => m >= fromMs && m < toMs).ToList())
+                this.bars.Remove(minute);
+            foreach (var (start, volume) in read)
+            {
+                if (start >= fromMs && start < toMs && volume > 0)
+                    this.bars[MinuteOf(start)] = this.bars.GetValueOrDefault(MinuteOf(start)) + volume;
+            }
+
+            this.barsToMs = Math.Max(this.barsToMs, toMs);
+            Prune(this.bars, this.barsToMs - KeepMs);
+        }
+    }
+
+    /// <summary>The pace now, from the tape's last minute (RollingVolume.PerMinute; NaN without one) and the bars.</summary>
+    public PaceRead Read(long nowMs, double tapeLastMinute)
+    {
+        lock (this.gate)
+        {
+            double longRate = double.NaN;
+            if (this.barsToMs != long.MinValue && nowMs - this.barsToMs <= StaleMs)
+            {
+                long from = this.barsToMs - (LongMinutes * MinuteMs);
+                double sum = 0;
+                foreach (var (minute, volume) in this.bars)
+                {
+                    if (minute >= from && minute < this.barsToMs)
+                        sum += volume;
+                }
+
+                longRate = sum / (LongMinutes * MinuteMs / 1000.0);
+            }
+
+            double scale = this.ScaleLocked();
+            double shortRate = tapeLastMinute >= 0 ? tapeLastMinute * scale / 60 : double.NaN;
+            double rate = double.IsNaN(longRate) ? shortRate : double.IsNaN(shortRate) ? longRate : Math.Max(longRate, shortRate);
+            return new PaceRead(rate > 0 ? rate : double.NaN, longRate, shortRate, scale);
+        }
+    }
+
+    /// <summary>The market's volume over the tape's, over the whole minutes both have, once there are enough; 1 until then.</summary>
+    private double ScaleLocked()
+    {
+        double market = 0, seen = 0;
+        int minutes = 0;
+        foreach (var (minute, shares) in this.tape)
+        {
+            if (minute < this.tapeFromMs || minute + MinuteMs > this.barsToMs || !this.bars.TryGetValue(minute, out double volume))
+                continue;
+            market += volume;
+            seen += shares;
+            minutes++;
+        }
+
+        return minutes >= CompareMinutes && seen > 0 ? Math.Clamp(market / seen, LeastScale, MostScale) : 1;
+    }
+
+    private static void Prune(SortedDictionary<long, double> byMinute, long beforeMs)
+    {
+        while (byMinute.Count > 0 && byMinute.First().Key < beforeMs)
+            byMinute.Remove(byMinute.First().Key);
+    }
 }
 
 /// <summary>

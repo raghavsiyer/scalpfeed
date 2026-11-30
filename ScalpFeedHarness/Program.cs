@@ -2148,6 +2148,50 @@ void RunDepthLadder()
         "by float: 1% of 5M is 50,000 shares, of 661K is 6,610; half a per cent of 29.52M is 147,600");
     Check(double.IsNaN(DepthLadder.FullAtFloat(double.NaN, 0.01)) && double.IsNaN(DepthLadder.FullAtFloat(0, 0.01)) && double.IsNaN(DepthLadder.FullAtFloat(5_000_000, 0)),
         "no float, or no share of it: nothing to go by, so the view falls back to the price tier");
+
+    // Time to clear (your choice, 2026-11-30): a log scale from faintest at 1 s of trading to full at 30 s.
+    Check(DepthLadder.LogStrength(1_000, 1_000, 30_000) == 0 && DepthLadder.LogStrength(30_000, 1_000, 30_000) == 1 && DepthLadder.LogStrength(90_000, 1_000, 30_000) == 1
+        && DepthLadder.LogStrength(500, 1_000, 30_000) == 0 && Math.Abs(DepthLadder.LogStrength(Math.Sqrt(30) * 1_000, 1_000, 30_000) - 0.5) < 1e-9,
+        "log scale: faintest at 1 s of trading or less, full at 30 s or more, halfway at the geometric middle (5.5 s)");
+    Check(DepthLadder.LogStrength(0, 1_000, 30_000) == 0 && DepthLadder.LogStrength(5_000, 1_000, 1_000) == 0 && DepthLadder.LogStrength(5_000, double.NaN, 30_000) == 0,
+        "log scale with nothing, or no proper range: none");
+
+    static bool Near(double a, double b) => Math.Abs(a - b) < 1e-6;
+    long minuteBase = 28_000_000L * TradingPace.MinuteMs;
+    long M(double minutes) => minuteBase + (long)(minutes * TradingPace.MinuteMs);
+    var pace = new TradingPace();
+    pace.Start(M(0.5));
+    var p0 = pace.Read(M(0.5), double.NaN);
+    Check(double.IsNaN(p0.PerSecond) && double.IsNaN(p0.LongPerSecond) && double.IsNaN(p0.ShortPerSecond) && p0.Scale == 1, "no bars and under 15 s of tape: no pace");
+    var p1 = pace.Read(M(0.5), 6_000);
+    Check(p1.PerSecond == 100 && double.IsNaN(p1.LongPerSecond), "the tape's 6,000 a minute alone, before the bars: 100 a second");
+
+    // The first read, 6 whole minutes: the 5 before M(0) at 30,000 each, one older left out, the forming minute ignored.
+    pace.SetBars([(M(-6), 99_999), (M(-5), 30_000), (M(-4), 30_000), (M(-3), 30_000), (M(-2), 30_000), (M(-1), 30_000), (M(0), 1_000_000)], M(-6), M(0));
+    var p2 = pace.Read(M(0.5), 6_000);
+    Check(p2.LongPerSecond == 500 && p2.PerSecond == 500 && p2.Scale == 1,
+        $"the last 5 whole minutes' 150,000 shares: 500 a second, faster than the tape's minute ({p2.LongPerSecond}, {p2.PerSecond})");
+    Check(pace.Read(M(0.5), 60_000).PerSecond == 1_000, "a surge on the tape, 60,000 in the last minute, wins at once: 1,000 a second");
+
+    // The tape from M(1) on, the first whole minute after it started; a print before that isn't compared.
+    pace.AddPrint(M(0.6), 1_000);
+    foreach (double m in new[] { 1.2, 1.7, 2.1, 2.9, 3.0, 3.5 })
+        pace.AddPrint(M(m), 3_000);
+    pace.SetBars([(M(-2), 30_000), (M(-1), 30_000), (M(0), 20_000), (M(1), 10_000), (M(2), 10_000), (M(3), 10_000)], M(-2), M(4));
+    var p3 = pace.Read(M(4.1), 6_000);
+    Check(Near(p3.Scale, 30_000.0 / 18_000) && Near(p3.ShortPerSecond, 6_000 * (30_000.0 / 18_000) / 60) && Near(p3.LongPerSecond, 80_000.0 / 300) && p3.PerSecond == p3.LongPerSecond,
+        $"3 whole minutes of both: the market traded 30,000 to the tape's 18,000, so the tape's minute counts x1.67; 5 minutes of bars 80,000 ({p3.Scale:0.000}, {p3.ShortPerSecond:0.0}, {p3.LongPerSecond:0.0})");
+    var p4 = pace.Read(M(4) + TradingPace.StaleMs + 1, 6_000);
+    Check(double.IsNaN(p4.LongPerSecond) && Near(p4.PerSecond, p4.ShortPerSecond), "bars over 10 minutes old aren't used: the tape alone");
+
+    var quiet = new TradingPace();
+    quiet.Start(M(10.5));
+    quiet.SetBars([], M(4), M(10));
+    var q = quiet.Read(M(10.5), 0);
+    Check(q.LongPerSecond == 0 && double.IsNaN(q.PerSecond), "nothing traded in the bars or on the tape: no pace, so the ladder goes by the float");
+    pace.Start(M(20));
+    Check(double.IsNaN(pace.Read(M(20), double.NaN).PerSecond) && pace.Read(M(20), double.NaN).Scale == 1, "started over for another stock: the last one's bars and tape forgotten");
+
     var minute = new RollingVolume();
     long Ms(double s) => 2_000_000 + (long)(s * 1000);
     Check(double.IsNaN(minute.PerMinute(Ms(0))), "not started: nothing");

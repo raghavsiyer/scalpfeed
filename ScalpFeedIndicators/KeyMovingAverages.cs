@@ -230,17 +230,25 @@ public sealed class KeyMovingAverages : Indicator
     [InputParameter("Depth ladder (while this stock's Market Depth is open)", 130)]
     public bool ShowDepthLadder = true;
 
-    // 1% of the stock's public float by default (your choice, 2026-11-30, after the largest size on either side, the last
-    // minute's volume and the price tier the same day), the price tier while the float is unknown or out of date. A new
-    // name each time, so a workspace that saved an earlier default doesn't keep it.
-    [InputParameter("Depth ladder full colour by", 131, variants: new object[]
+    // Time to clear by default (your choice, 2026-11-30, after the largest size on either side, the last minute's volume,
+    // the price tier and 1% of the float the same day): seconds of the stock's current trading to eat through a level, on
+    // a log scale; the float scale until there's a pace. A new name each time, so a workspace that saved an earlier
+    // default doesn't keep it.
+    [InputParameter("Depth ladder colour by", 131, variants: new object[]
     {
+        "Seconds of trading to clear it", DepthLadderTimeToClear,
         "A share of the stock's float", DepthLadderFloat,
         "A size for the stock's price tier", DepthLadderTiers,
         "The last minute's traded volume", DepthLadderMinuteVolume,
         "The largest size on either side", DepthLadderLargest,
     })]
-    public int DepthLadderColours = DepthLadderFloat;
+    public int DepthLadderColours = DepthLadderTimeToClear;
+
+    [InputParameter("Depth ladder full colour at (seconds of trading to clear)", 142, 1, 600, 1, 0)]
+    public double DepthLadderFullSeconds = 30;
+
+    [InputParameter("Depth ladder faintest at (seconds of trading to clear)", 143, 0.1, 60, 0.1, 1)]
+    public double DepthLadderFaintSeconds = 1;
 
     [InputParameter("Depth ladder full colour at (% of the float)", 141, 0.01, 100, 0.01, 2)]
     public double DepthLadderFloatPercent = 1;
@@ -346,6 +354,7 @@ public sealed class KeyMovingAverages : Indicator
     private const int DepthLadderTiers = ScalpFeedIndicators.DepthLadderScale.Tiers;
     private const int DepthLadderMinuteVolume = ScalpFeedIndicators.DepthLadderScale.MinuteVolume;
     private const int DepthLadderFloat = ScalpFeedIndicators.DepthLadderScale.Float;
+    private const int DepthLadderTimeToClear = ScalpFeedIndicators.DepthLadderScale.TimeToClear;
 
     private const int FixedRangeNumberOfRows = 0;
     private const int FixedRangeTicksPerRow = 1;
@@ -534,6 +543,8 @@ public sealed class KeyMovingAverages : Indicator
                 [(1, this.DepthLadderUnder1), (5, this.DepthLadderUnder5), (20, this.DepthLadderUnder20), (double.PositiveInfinity, this.DepthLadderOver20)],
                 Math.Max(0.01, this.DepthLadderVolumeMultiple),
                 Math.Clamp(this.DepthLadderFloatPercent, 0.01, 100) / 100,
+                Math.Clamp(this.DepthLadderFaintSeconds, 0.1, 60),
+                Math.Max(Math.Clamp(this.DepthLadderFullSeconds, 1, 600), Math.Clamp(this.DepthLadderFaintSeconds, 0.1, 60) * 2),
                 this.DepthLadderBid,
                 this.DepthLadderAsk,
                 this.DepthLadderSizes));
