@@ -295,9 +295,10 @@ public sealed class KeyMovingAverages : Indicator
     [InputParameter("Tape dots trail width (pixels)", 155, 0, 600, 5, 0)]
     public int TapeTrailWidth = 80;
 
-    // At the right edge, over the depth ladder (your choice, 2026-11-30, after left of it the same day).
-    [InputParameter("Tape dots at the right edge, over the depth ladder", 160)]
-    public bool TapeDotsAtEdge = true;
+    // 5% of the chart's width in from the right edge (your choice, 2026-11-30, after left of the depth ladder and then
+    // the very edge the same day).
+    [InputParameter("Tape dots end from the right edge (% of the chart's width)", 160, 0, 90, 1, 0)]
+    public double TapeDotsGapPercent = 5;
 
     [InputParameter("Tape big print at (part of the last minute's volume)", 156, 0.01, 5, 0.01, 2)]
     public double TapeBigShare = 0.1;
@@ -517,7 +518,7 @@ public sealed class KeyMovingAverages : Indicator
                 (long)(Math.Max(1, this.TapeFadeSeconds) * 1000),
                 Math.Max(0, this.TapeTrailWidth),
                 this.ShowDepthLadder ? Math.Max(20, this.DepthLadderWidth) : 0,
-                this.TapeDotsAtEdge || !this.ShowDepthLadder ? 0 : Math.Max(20, this.DepthLadderWidth),
+                Math.Clamp(this.TapeDotsGapPercent, 0, 90),
                 Math.Max(0.01, this.TapeBigShare),
                 this.TapeBuy,
                 this.TapeSell,
