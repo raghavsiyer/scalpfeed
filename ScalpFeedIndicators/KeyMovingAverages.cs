@@ -300,10 +300,10 @@ public sealed class KeyMovingAverages : Indicator
     [InputParameter("Tape dots end from the right edge (% of the chart's width)", 160, 0, 90, 1, 0)]
     public double TapeDotsGapPercent = 5;
 
-    // 5% of the minute's volume (your choice, 2026-11-30, after 10% the same day). A new name, so a workspace that saved
-    // 10% under the old one doesn't keep it.
-    [InputParameter("Tape big print at (fraction of the last minute's volume)", 156, 0.01, 5, 0.01, 2)]
-    public double TapeBigShare = 0.05;
+    // 10% of the minute's volume (your choice, 2026-11-30, back from 5% the same day). A new name each time, so a
+    // workspace that saved an earlier default doesn't keep it.
+    [InputParameter("Tape big print at (share of the last minute's volume)", 156, 0.01, 5, 0.01, 2)]
+    public double TapeBigShare = 0.1;
 
     [InputParameter("Tape buy colour (at or above the ask)", 157)]
     public Color TapeBuy = Color.FromArgb(46, 204, 113);
