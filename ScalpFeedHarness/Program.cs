@@ -2200,6 +2200,14 @@ async Task RunRestrictions(int port)
     Check(IbkrRestrictions.ParseReasons(Reply("XYZ", [])) == "" && IbkrRestrictions.ParseReasons(Reply("XYZ", ["ISIN", "US1", "CUSIP", "1"], "i189", compliance)) == compliance,
         "found past no security IDs, or two");
     Check(IbkrRestrictions.ParseReasons(Reply("XYZ", isin, "i128", "Closing only", "i189", compliance)) == "Closing only; " + compliance, "two reasons are joined");
+
+    // The sector in the same replies, for Symbol Info (your request, 2026-11-30): IBKR's industry, category and subcategory.
+    Check(IbkrRestrictions.ParseSector(zbao) == new IbkrSector("Financial", "Insurance", "Insurance Brokers"),
+        $"the sector, broadest first, from fields 23 to 25 ({IbkrRestrictions.ParseSector(zbao)})");
+    var blankSector = zbao.Select((v, i) => i is >= 23 and <= 25 ? " " : v).ToArray();
+    Check(IbkrRestrictions.ParseSector(blankSector) == null && IbkrRestrictions.ParseSector(["4", "2"]) == null && IbkrRestrictions.ParseSector(zbao[..25]) == null,
+        "none when IBKR leaves them blank, for a reply that isn't contract details, or one too short");
+    Check(IbkrRestrictions.KeyOf("brk/b") == "BRK B" && IbkrRestrictions.KeyOf(" reto ") == "RETO", "stocks are kept by IBKR's name for them, in capitals");
     Check(IbkrRestrictions.ParseReasons(zbao[..^1]) == null && IbkrRestrictions.ParseReasons(zbao.Append("extra").ToArray()) == null
           && IbkrRestrictions.ParseReasons(zbao.Select((v, i) => i == 3 ? "FUND" : v).ToArray()) == null && IbkrRestrictions.ParseReasons(["4", "2"]) == null,
         "a reply in any other layout isn't read: one field short or long, a fund, or not contract details");
@@ -2224,6 +2232,8 @@ async Task RunRestrictions(int port)
     Check(lookups.Known("NVDA") && lookups.Reason("NVDA") == null && lookups.Known("BRK/B") && lookups.Reason("BRK.B".Replace('.', '/')) == null,
         "NVDA and BRK/B (asked as BRK B) aren't");
     Check(lookups.Known("ZZQQX") && lookups.Reason("ZZQQX") == null, "a symbol IBKR doesn't know counts as unrestricted");
+    Check(lookups.Sector("NVDA") is { Sector.Length: > 0, Industry.Length: > 0 } && lookups.Sector("ZZQQX") == null,
+        $"Gateway: NVDA's sector comes with it ({lookups.Sector("NVDA")}); a symbol IBKR doesn't know has none");
     Check(warnings.Count == 1 && warnings.TryPeek(out var first) && first == ("ZBAO", compliance), "the charted ZBAO warned once, with IBKR's reason");
     lookups.Charted("ZBAO", (s, r) => warnings.Enqueue((s, r)));
     lookups.Charted("NVDA", (s, r) => warnings.Enqueue((s, r)));

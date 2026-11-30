@@ -6,6 +6,12 @@ using System.Text;
 namespace ScalpFeedVendor.Feed;
 
 /// <summary>
+/// A stock's sector as IBKR's contract details give it, broadest first: what IBKR calls its industry ("Consumer,
+/// Non-cyclical"), category ("Biotechnology") and subcategory ("Medical-Biomedical/Gene"). Empty where IBKR has none.
+/// </summary>
+internal sealed record IbkrSector(string Sector, string Industry, string SubIndustry);
+
+/// <summary>
 /// Stocks IBKR won't let you open a position in. On 2026-11-23 IBKR refused all 21 of your ZBAO buys with "No Opening
 /// Trades: Small Cap, Subject to Compliance Restriction". Its contract details say so beforehand, as a list of
 /// ineligibility reasons, but only from API version 186. The data and trading connections speak 176, and moving
@@ -13,7 +19,8 @@ namespace ScalpFeedVendor.Feed;
 /// (<see cref="IbkrConfig.RestrictionsClientId"/>) and asks for nothing but contract details. The connection stays
 /// open while there are stocks to look up and closes after the last.
 /// Each stock is looked up once a day: Top Gainers and halted stocks as they arrive, and a charted one ahead of
-/// those. Static (<see cref="Shared"/>) because Quantower builds a new vendor for every reconnect.
+/// those. The same replies carry each stock's sector, kept for Symbol Info (your request, 2026-11-30; IbkrSector).
+/// Static (<see cref="Shared"/>) because Quantower builds a new vendor for every reconnect.
 /// </summary>
 internal sealed class IbkrRestrictions
 {
@@ -35,6 +42,7 @@ internal sealed class IbkrRestrictions
     private readonly int? clientIdOverride;
     private readonly object gate = new();
     private readonly Dictionary<string, string> reasons = new();
+    private readonly Dictionary<string, IbkrSector> sectors = new();
     private readonly Dictionary<string, DateTime> retryAtUtc = new();
     private readonly List<string> queue = new();
     private readonly Dictionary<string, Action<string, string>> warnWhenKnown = new();
@@ -61,6 +69,22 @@ internal sealed class IbkrRestrictions
             return this.reasons.TryGetValue(Key(symbol), out var reason) && reason.Length > 0 ? reason : null;
         }
     }
+
+    /// <summary>
+    /// The stock's sector from the same contract details (your request, 2026-11-30, for Symbol Info), or null until it's
+    /// been looked up. Kept past the day: a company's sector doesn't change overnight.
+    /// </summary>
+    public IbkrSector Sector(string symbol)
+    {
+        lock (this.gate)
+            return this.sectors.GetValueOrDefault(Key(symbol));
+    }
+
+    /// <summary>A stock's sector came in, or changed: IBKR's name for it (KeyOf). From the lookup's thread; must not block.</summary>
+    public event Action<string> SectorKnown;
+
+    /// <summary>The name a stock is looked up and kept by: IBKR's, in capitals ("BRK B").</summary>
+    public static string KeyOf(string symbol) => Key(symbol);
 
     /// <summary>True once this stock has an answer today, restricted or not.</summary>
     public bool Known(string symbol)
@@ -150,6 +174,20 @@ internal sealed class IbkrRestrictions
         return string.Join("; ", texts);
     }
 
+    /// <summary>
+    /// The sector in a contract details reply (message 10), from fields 23 to 25: what IBKR calls industry, category and
+    /// subcategory, broadest first (RETO's on 2026-11-30: Industrial, Building Materials, Bldg&amp;Construct Prod-Misc).
+    /// Null when the reply has none, or isn't contract details.
+    /// </summary>
+    public static IbkrSector ParseSector(IReadOnlyList<string> fields)
+    {
+        if (fields.Count <= 25 || fields[0] != "10")
+            return null;
+
+        var sector = new IbkrSector(fields[23].Trim(), fields[24].Trim(), fields[25].Trim());
+        return sector.Sector.Length + sector.Industry.Length + sector.SubIndustry.Length > 0 ? sector : null;
+    }
+
     private static string Key(string symbol) => IbkrClient.ToIbkrSymbol(symbol.Trim()).ToUpperInvariant();
 
     private bool Wanted(string key) =>
@@ -216,8 +254,8 @@ internal sealed class IbkrRestrictions
                     }
                 }
 
-                string reason = await this.LookUpAsync(stream, key).ConfigureAwait(false);
-                this.Record(key, reason);
+                var (reason, sector) = await this.LookUpAsync(stream, key).ConfigureAwait(false);
+                this.Record(key, reason, sector);
             }
         }
         catch (Exception ex) when (ex is IOException or SocketException or TimeoutException or OperationCanceledException or ObjectDisposedException or InvalidOperationException)
@@ -243,22 +281,48 @@ internal sealed class IbkrRestrictions
         }
     }
 
-    /// <summary>Stores an answer and gives a waiting chart its warning. A null reason (no answer) is tried again later.</summary>
-    private void Record(string key, string reason)
+    /// <summary>
+    /// Stores an answer and gives a waiting chart its warning. A null reason (no answer) is tried again later. A sector,
+    /// new or changed, is kept and said.
+    /// </summary>
+    private void Record(string key, string reason, IbkrSector sector)
     {
         Action<string, string> warn = null;
+        bool newSector = false;
         lock (this.gate)
         {
+            if (sector != null && this.sectors.GetValueOrDefault(key) != sector)
+            {
+                this.sectors[key] = sector;
+                newSector = true;
+            }
+
             if (reason == null)
             {
                 this.retryAtUtc[key] = DateTime.UtcNow + RetryAfter;
-                return;
             }
-
-            this.reasons[key] = reason;
-            if (this.warnWhenKnown.Remove(key, out var waiting) && reason.Length > 0 && this.warned.Add(key))
-                warn = waiting;
+            else
+            {
+                this.reasons[key] = reason;
+                if (this.warnWhenKnown.Remove(key, out var waiting) && reason.Length > 0 && this.warned.Add(key))
+                    warn = waiting;
+            }
         }
+
+        if (newSector)
+        {
+            try
+            {
+                this.SectorKnown?.Invoke(key);
+            }
+            catch (Exception ex)
+            {
+                Log.Info($"[restrict] {key}: passing its sector on failed: {ex.GetBaseException().Message}");
+            }
+        }
+
+        if (reason == null)
+            return;
 
         if (reason.Length > 0)
             Log.Info($"[restrict] {key}: IBKR won't take an opening trade: {reason}");
@@ -294,8 +358,11 @@ internal sealed class IbkrRestrictions
         }
     }
 
-    /// <summary>One stock's reasons: empty for none, a stock IBKR doesn't know or a reply it can't read; null for an error.</summary>
-    private async Task<string> LookUpAsync(NetworkStream stream, string key)
+    /// <summary>
+    /// One stock's reasons: empty for none, a stock IBKR doesn't know or a reply it can't read; null for an error. And its
+    /// sector, when the reply has one.
+    /// </summary>
+    private async Task<(string Reason, IbkrSector Sector)> LookUpAsync(NetworkStream stream, string key)
     {
         int id = this.nextRequestId++;
         using var timeout = new CancellationTokenSource(ReplyTimeout);
@@ -304,6 +371,7 @@ internal sealed class IbkrRestrictions
         string idText = id.ToString(CultureInfo.InvariantCulture);
         var found = new List<string>();
         bool usable = true;
+        IbkrSector sector = null;
         while (true)
         {
             var fields = await ReadFieldsAsync(stream, timeout.Token).ConfigureAwait(false);
@@ -313,6 +381,7 @@ internal sealed class IbkrRestrictions
             switch (fields[0])
             {
                 case "10" when fields[1] == idText:
+                    sector ??= ParseSector(fields);
                     string reasons = ParseReasons(fields);
                     if (reasons == null)
                     {
@@ -328,12 +397,12 @@ internal sealed class IbkrRestrictions
                 case "52" when fields.Length > 2 && fields[2] == idText:
                     // A reply in another layout can't be read, so the stock counts as unrestricted for the day, rather
                     // than being asked about again every minute.
-                    return usable ? string.Join("; ", found.Distinct()) : string.Empty;
+                    return (usable ? string.Join("; ", found.Distinct()) : string.Empty, sector);
                 case "4" when fields.Length > 4 && fields[2] == idText:
                     if (fields[3] == NoSecurityDefinition.ToString(CultureInfo.InvariantCulture))
-                        return string.Empty;
+                        return (string.Empty, null);
                     Log.Info($"[restrict] {key}: IBKR answered {fields[3]} {fields[4]}");
-                    return null;
+                    return (null, sector);
             }
         }
     }

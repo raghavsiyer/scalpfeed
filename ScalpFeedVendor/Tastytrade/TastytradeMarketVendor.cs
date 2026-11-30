@@ -205,6 +205,7 @@ internal sealed class TastytradeMarketVendor : Vendor, IFeedSink
             this.ibkr.Start();
             this.floats = new FloatSource(this.OnFloatArrived);
             this.countries = new CountrySource(this.OnFloatArrived);
+            IbkrRestrictions.Shared.SectorKnown += this.OnSectorKnown;
             this.splits = new SplitSource();
             this.offerings = new OfferingSource();
             this.averages = new VolumeAverages(this.history.LoadAsync, this.OnAverageArrived);
@@ -438,17 +439,34 @@ internal sealed class TastytradeMarketVendor : Vendor, IFeedSink
             items.Add(FloatItem("floatFetched", "Float fetched", fetched, 30));
         }
 
+        // Where the company's based (CountrySource) and its industry from IBKR's contract details (IbkrRestrictions; your
+        // request, 2026-11-30), in a group of their own. Only the industry, the middle of IBKR's three ("Biotechnology"
+        // between "Consumer, Non-cyclical" and "Medical-Biomedical/Gene"), for now (your choice, the same day).
         if (this.countries?.Get(symbol) is { Known: true } country)
-            items.Add(FloatItem("country", "Country", $"{country.Name} ({country.Code})", 40));
+            items.Add(CompanyItem("country", "Country", $"{country.Name} ({country.Code})", 40));
+        if (IbkrRestrictions.Shared.Sector(symbol) is { Industry.Length: > 0 } sector)
+            items.Add(CompanyItem("industry", "Industry", sector.Industry, 50));
 
         return items.Count > 0 ? items : null;
     }
 
-    private static AdditionalInfoItem FloatItem(string id, string name, string value, int sortIndex) => new()
+    private static AdditionalInfoItem CompanyItem(string id, string name, string value, int sortIndex) => FloatItem(id, name, value, sortIndex, "Company");
+
+    /// <summary>A stock's sector came in from IBKR (IbkrRestrictions.SectorKnown): its rows go again, for Symbol Info.</summary>
+    private void OnSectorKnown(string ibkrKey)
+    {
+        foreach (string symbol in this.equityBySymbol.Keys)
+        {
+            if (IbkrRestrictions.KeyOf(symbol) == ibkrKey)
+                this.OnFloatArrived(symbol);
+        }
+    }
+
+    private static AdditionalInfoItem FloatItem(string id, string name, string value, int sortIndex, string group = "Float") => new()
     {
         Id = id,
         NameKey = name,
-        GroupInfo = "Float",
+        GroupInfo = group,
         DataType = ComparingType.String,
         SortIndex = sortIndex,
         Value = value,
@@ -1534,6 +1552,7 @@ internal sealed class TastytradeMarketVendor : Vendor, IFeedSink
         this.floats = null;
         this.countries?.Dispose();
         this.countries = null;
+        IbkrRestrictions.Shared.SectorKnown -= this.OnSectorKnown;
         this.splits?.Dispose();
         this.splits = null;
         this.offerings?.Dispose();
