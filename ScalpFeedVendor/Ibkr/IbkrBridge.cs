@@ -249,7 +249,11 @@ internal sealed class IbkrBridge : IIbkrSink
     public void OnIbkrDepth(string symbol, List<IbkrDepthRow> bids, List<IbkrDepthRow> asks)
     {
         if (this.statesByIbkr.TryGetValue(symbol, out var state) && state.DepthOn)
+        {
+            if (state.LastOn && FeedRecorder.On)
+                FeedRecorder.Depth(state.Streamer, bids, asks);
             this.PushBook(state, bids, asks);
+        }
     }
 
     public void OnIbkrHalted(string symbol, int halted)

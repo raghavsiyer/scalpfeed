@@ -17,6 +17,12 @@ namespace ScalpFeedVendor.Feed;
 ///     stamped when it arrived, as IBKR gives whole seconds) or trade (tastytrade's last trade, when its time and
 ///     sales isn't coming); the NBBO then, and the bid and ask the feed gave with the print; place, where it hit
 ///     against the quote, as the chart's tape colours it; flags r round lot, x the reopening auction
+///   K,ms,bids,asks: IBKR's whole book as the plugin passes it on (your request, the same day), each side
+///     price:shares:venue;... best first, as the depth ladder gets it: its smart rows and each venue's own quote. At
+///     the start of each file and every 5 seconds after.
+///   D,ms,side,price,shares,venue: a change to the book since, b or a, as it's passed on: the shares now at that price
+///     for that venue (added up where it shows twice), 0 when gone. IBKR's client holds a book 30 ms to let a burst of
+///     updates settle before passing it on, so these are its arrival to within that, with no chart repaint in between
 /// Off otherwise, and looks for the file at most every 10 seconds. Nothing here needs Quantower.
 /// </summary>
 internal static class FeedRecorder
@@ -25,6 +31,7 @@ internal static class FeedRecorder
     public const long FileMs = 30 * 60_000;
     private const long CheckEveryMs = 10_000;
     private const long FlushEveryMs = 2_000;
+    private const long WholeBookEveryMs = 5_000;
 
     private static readonly object Gate = new();
     private static readonly Dictionary<string, Recording> Open = new(StringComparer.Ordinal);
@@ -39,6 +46,10 @@ internal static class FeedRecorder
         public readonly StreamWriter Writer = writer;
         public readonly long UntilMs = untilMs;
         public long FlushedMs;
+
+        /// <summary>The book as last written, by side, price and venue; null until the first whole book.</summary>
+        public Dictionary<(char Side, double Price, string Venue), double> Book;
+        public long BookMs;
     }
 
     /// <summary>Whether to record: cheap, and true only while the trigger file's there.</summary>
@@ -81,6 +92,74 @@ internal static class FeedRecorder
             .Append(N(nbboAsk)).Append(',').Append(N(feedBid)).Append(',').Append(N(feedAsk)).Append(',').Append(place).Append(',')
             .Append(roundLot ? "r" : "").Append(reopening ? "x" : ""));
 
+    /// <summary>IBKR's book as the plugin passes it on: the whole book every 5 seconds, and each change in between.</summary>
+    public static void Depth(string symbol, IReadOnlyList<IbkrDepthRow> bids, IReadOnlyList<IbkrDepthRow> asks)
+    {
+        if (!on || string.IsNullOrEmpty(symbol))
+            return;
+
+        var now = new Dictionary<(char Side, double Price, string Venue), double>();
+        foreach (var (side, rows) in new[] { ('b', bids), ('a', asks) })
+        {
+            foreach (var row in rows)
+            {
+                var key = (side, row.Price, Clean(row.Venue));
+                now[key] = now.GetValueOrDefault(key) + row.Size;
+            }
+        }
+
+        long ms = NowMs();
+        lock (Gate)
+        {
+            var r = Take(symbol, ms);
+            if (r?.Writer == null)
+                return;
+
+            var text = new StringBuilder(256);
+            if (r.Book == null || ms - r.BookMs >= WholeBookEveryMs)
+            {
+                text.Append("K,").Append(ms).Append(',');
+                Side(text, bids);
+                text.Append(',');
+                Side(text, asks);
+                text.AppendLine();
+                r.BookMs = ms;
+            }
+            else
+            {
+                foreach (var (key, shares) in now)
+                {
+                    if (!r.Book.TryGetValue(key, out double was) || was != shares)
+                        Change(text, ms, key, shares);
+                }
+
+                foreach (var key in r.Book.Keys)
+                {
+                    if (!now.ContainsKey(key))
+                        Change(text, ms, key, 0);
+                }
+            }
+
+            r.Book = now;
+            if (text.Length > 0)
+                Put(symbol, r, text.ToString().TrimEnd('\r', '\n'), ms);
+        }
+
+        static void Side(StringBuilder text, IReadOnlyList<IbkrDepthRow> rows)
+        {
+            for (int i = 0; i < rows.Count; i++)
+            {
+                if (i > 0)
+                    text.Append(';');
+                text.Append(N(rows[i].Price)).Append(':').Append(N(rows[i].Size)).Append(':').Append(Clean(rows[i].Venue));
+            }
+        }
+
+        static void Change(StringBuilder text, long ms, (char Side, double Price, string Venue) key, double shares) =>
+            text.Append("D,").Append(ms).Append(',').Append(key.Side).Append(',').Append(N(key.Price)).Append(',').Append(N(shares)).Append(',')
+                .Append(key.Venue).AppendLine();
+    }
+
     /// <summary>Writes out whatever's waiting, for the harness and on shutdown.</summary>
     public static void Flush()
     {
@@ -101,35 +180,46 @@ internal static class FeedRecorder
         long now = NowMs();
         lock (Gate)
         {
-            if (!on)
-                return;
+            var r = Take(symbol, now);
+            if (r?.Writer != null)
+                Put(symbol, r, text.ToString(), now);
+        }
+    }
 
-            if (!Open.TryGetValue(symbol, out var r) || now >= r.UntilMs)
-            {
-                if (r != null)
-                    Close(r);
-                Open[symbol] = r = Start(symbol, now);
-            }
+    /// <summary>In the gate: the stock's recording, a new file each 30 minutes; null while off.</summary>
+    private static Recording Take(string symbol, long now)
+    {
+        if (!on)
+            return null;
 
-            // One that couldn't be opened or written waits out its 30 minutes rather than trying on every event.
-            if (r.Writer == null)
-                return;
-
-            try
-            {
-                r.Writer.WriteLine(text.ToString());
-                if (now - r.FlushedMs >= FlushEveryMs)
-                {
-                    r.Writer.Flush();
-                    r.FlushedMs = now;
-                }
-            }
-            catch (IOException)
-            {
-                // A full disk or the like: this stock's recording stops for now; the feed doesn't.
+        if (!Open.TryGetValue(symbol, out var r) || now >= r.UntilMs)
+        {
+            if (r != null)
                 Close(r);
-                Open[symbol] = new Recording(null, r.UntilMs);
+            Open[symbol] = r = Start(symbol, now);
+        }
+
+        // One that couldn't be opened or written waits out its 30 minutes rather than trying on every event.
+        return r;
+    }
+
+    /// <summary>In the gate: writes a line or lines to the recording.</summary>
+    private static void Put(string symbol, Recording r, string lines, long now)
+    {
+        try
+        {
+            r.Writer.WriteLine(lines);
+            if (now - r.FlushedMs >= FlushEveryMs)
+            {
+                r.Writer.Flush();
+                r.FlushedMs = now;
             }
+        }
+        catch (IOException)
+        {
+            // A full disk or the like: this stock's recording stops for now; the feed doesn't.
+            Close(r);
+            Open[symbol] = new Recording(null, r.UntilMs);
         }
     }
 
@@ -187,5 +277,6 @@ internal static class FeedRecorder
 
     private static string N(double value) => double.IsFinite(value) ? value.ToString("0.######", CultureInfo.InvariantCulture) : "";
 
-    private static string Clean(string text) => string.IsNullOrEmpty(text) ? "" : text.Replace(',', ' ');
+    private static string Clean(string text) =>
+        string.IsNullOrEmpty(text) ? "" : text.Replace(',', ' ').Replace(';', ' ').Replace(':', ' ');
 }

@@ -6392,6 +6392,10 @@ void RunFeedRecord()
         FeedRecorder.TapePrint("JEM", 1_764_600_000_150, 10.01, 250, "Q", "tt", 9.99, 10.01, 9.98, 10.02, PrintPlace.AtAsk, true, false);
         FeedRecorder.TapePrint("JEM", 1_764_600_000_400, 10.03, 100, "ARCA,x", "ibkr", 9.99, 10.01, double.NaN, double.NaN, PrintPlace.AboveAsk, false, true);
         FeedRecorder.NbboQuote("BRK/B", double.NaN, 0, 412.5, 100);
+        List<IbkrDepthRow> bookBids = [new(9.99, 300, "SMART"), new(9.98, 500, "ARCA")], bookAsks = [new(10.01, 200, "NSDQ")];
+        FeedRecorder.Depth("JEM", bookBids, bookAsks);
+        FeedRecorder.Depth("JEM", [new(9.99, 300, "SMART"), new(9.98, 900, "ARCA")], [new(10.02, 100, "NSDQ")]);
+        FeedRecorder.Depth("JEM", [new(9.99, 300, "SMART"), new(9.98, 900, "ARCA")], [new(10.02, 100, "NSDQ")]);
         FeedRecorder.Flush();
 
         var files = Directory.GetFiles(Path.Combine(dir, "ladder-record"), "*.feed.csv").OrderBy(f => f).ToList();
@@ -6402,14 +6406,19 @@ void RunFeedRecord()
                 "N,ms,9.99,300,10.01,200",
                 "Q,ms,1764600000123,9.98,100,10.02,400",
                 "P,ms,1764600000150,10.01,250,Q,tt,9.99,10.01,9.98,10.02,AtAsk,r",
-                "P,ms,1764600000400,10.03,100,ARCA x,ibkr,9.99,10.01,,,AboveAsk,x"]),
-            "each line as documented: the NBBO, tastytrade's quote, and the combined tape's prints with venue, feed, both quotes and where each hit\n  " + string.Join("\n  ", lines));
+                "P,ms,1764600000400,10.03,100,ARCA x,ibkr,9.99,10.01,,,AboveAsk,x",
+                "K,ms,9.99:300:SMART;9.98:500:ARCA,10.01:200:NSDQ",
+                "D,ms,b,9.98,900,ARCA",
+                "D,ms,a,10.02,100,NSDQ",
+                "D,ms,a,10.01,0,NSDQ"]),
+            "each line as documented: the NBBO, tastytrade's quote, the combined tape's prints with venue, feed, both quotes and where each hit, "
+            + "then the whole book, its changes, and nothing for a book that didn't change\n  " + string.Join("\n  ", lines));
         Check(Shared(files[0]).Single().EndsWith(",,0,412.5,100"), "a side with no market is left empty");
 
         File.Delete(Path.Combine(dir, FeedRecorder.TriggerFile));
         FeedRecorder.Check();
         FeedRecorder.NbboQuote("JEM", 9.99, 300, 10.01, 200);
-        Check(!FeedRecorder.On && File.ReadAllLines(files[1]).Length == 4, "the trigger file gone: off, the files closed and nothing more written");
+        Check(!FeedRecorder.On && File.ReadAllLines(files[1]).Length == 8, "the trigger file gone: off, the files closed and nothing more written");
     }
     finally
     {
