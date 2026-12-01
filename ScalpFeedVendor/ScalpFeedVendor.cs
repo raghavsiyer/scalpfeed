@@ -22,12 +22,12 @@ public sealed class ScalpFeedVendor : MultiVendor
     private const string HotkeyHeader = "ScalpFeed hotkey";
 
     /// <summary>
-    /// The order hotkeys (OrderHotkeys): Alt+1 buys $2,000 worth, Alt+2 $1,000, Alt+3 1,000 shares and Alt+0 1 share, at
+    /// The order hotkeys (OrderHotkeys): Alt+1 buys $2,000 worth, Alt+2 $1,000, Alt+3 $500 and Alt+0 1 share, at
     /// the ask plus 2.5%; Alt+4 buys $1,000 worth one tick above the bid, resting; Shift+Z sells the whole position and
     /// Shift+X half of it, at the bid minus 2.5%.
     /// </summary>
     private static readonly IReadOnlyList<OrderHotkey> Hotkeys =
-        [OrderHotkey.BuyTwoThousandDollars, OrderHotkey.BuyThousandDollars, OrderHotkey.SellAll, OrderHotkey.SellHalf, OrderHotkey.BuyOne, OrderHotkey.BuyThousand, OrderHotkey.BuyInsideBid];
+        [OrderHotkey.BuyTwoThousandDollars, OrderHotkey.BuyThousandDollars, OrderHotkey.SellAll, OrderHotkey.SellHalf, OrderHotkey.BuyOne, OrderHotkey.BuyFiveHundredDollars, OrderHotkey.BuyInsideBid];
 
     private TastytradeMarketVendor marketData;
     private PaperTrading trading;

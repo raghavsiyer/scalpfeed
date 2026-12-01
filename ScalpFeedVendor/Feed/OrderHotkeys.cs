@@ -50,8 +50,8 @@ internal sealed record OrderHotkey(string Keys, bool Buy, double Shares, double 
     /// <summary>Alt+2: buy $1,000 worth, otherwise as Alt+1 (your request, 2026-11-30; 2,000 shares before).</summary>
     public static OrderHotkey BuyThousandDollars { get; } = new("Alt+2", true, 0, OffsetShare, "IOC", WorkSeconds: BuyWorkSeconds, Dollars: 1000);
 
-    /// <summary>Alt+3: buy 1,000 shares, otherwise as Alt+1 (your request, 2026-11-30; 4,000 shares before).</summary>
-    public static OrderHotkey BuyThousand { get; } = new("Alt+3", true, 1000, OffsetShare, "IOC", WorkSeconds: BuyWorkSeconds);
+    /// <summary>Alt+3: buy $500 worth, otherwise as Alt+1 (your request, 2026-12-01; 1,000 shares from 2026-11-30, 4,000 before).</summary>
+    public static OrderHotkey BuyFiveHundredDollars { get; } = new("Alt+3", true, 0, OffsetShare, "IOC", WorkSeconds: BuyWorkSeconds, Dollars: 500);
 
     /// <summary>
     /// Alt+4: buy $1,000 worth one tick above the bid, inside the spread, or at the ask when the spread is one tick; a DAY

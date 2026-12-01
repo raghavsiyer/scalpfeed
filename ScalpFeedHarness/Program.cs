@@ -4187,7 +4187,7 @@ async Task RunHotkey()
         "DAY premarket (4:00 ET as well as 9:29) and from 16:00 after hours");
     Check(OrderHotkeys.TifAt(shiftZ, Utc(21, 15, 0)) == "DAY", "DAY all weekend, so nothing sits there as an IOC that can't fill");
     Check(OrderHotkeys.TifAt(shiftZ with { Tif = "GTC" }, Utc(18, 9, 0)) == "GTC", "a key that isn't IOC keeps its own time in force");
-    Check(new[] { alt1, OrderHotkey.BuyThousandDollars, OrderHotkey.BuyThousand, OrderHotkey.BuyOne }.All(k => OrderHotkeys.TifAt(k, rth) == "DAY" && OrderHotkeys.WorkFor(k, rth) == TimeSpan.FromSeconds(1)
+    Check(new[] { alt1, OrderHotkey.BuyThousandDollars, OrderHotkey.BuyFiveHundredDollars, OrderHotkey.BuyOne }.All(k => OrderHotkeys.TifAt(k, rth) == "DAY" && OrderHotkeys.WorkFor(k, rth) == TimeSpan.FromSeconds(1)
         && OrderHotkeys.WorkFor(k, Utc(18, 14, 30)) == TimeSpan.FromSeconds(1) && OrderHotkeys.WorkFor(k, Utc(18, 20, 59)) == TimeSpan.FromSeconds(1)), "each buy key is a DAY order that works for 1 second from 9:30 to just before 16:00 ET");
     Check(OrderHotkeys.WorkFor(alt1, Utc(18, 14, 29)) == TimeSpan.Zero && OrderHotkeys.WorkFor(alt1, Utc(18, 21, 0)) == TimeSpan.Zero && OrderHotkeys.WorkFor(alt1, Utc(21, 15, 0)) == TimeSpan.Zero && OrderHotkeys.WorkFor(shiftZ, rth) == TimeSpan.Zero,
         "and is left working outside those hours, as before");
@@ -4224,12 +4224,12 @@ async Task RunHotkey()
     Check(OrderHotkeys.TryParseKeys("Alt+2", out m, out vk) && m == HotkeyListener.Alt && vk == '2', "Alt+2 is Alt and the 2 key");
     Check(OrderHotkeys.Decide(alt2, [svre], rth).Ticket == new IbkrOrderTicket("SVRE", true, 1108, "LMT", 0.9024, double.NaN, "DAY"),
         "Alt+2, one depth open: buy 1,108 SVRE, all $1,000 pays for at the DAY limit of 0.9024");
-    var alt3 = OrderHotkey.BuyThousand;
-    Check(alt3 is { Keys: "Alt+3", Buy: true, Shares: 1000, Dollars: 0, Offset: 0.025, OfPosition: 0, WorkSeconds: 1 }, "Alt+3 buys 1,000 shares at the ask plus 2.5%, working for 1 second");
+    var alt3 = OrderHotkey.BuyFiveHundredDollars;
+    Check(alt3 is { Keys: "Alt+3", Buy: true, Shares: 0, Dollars: 500, Offset: 0.025, OfPosition: 0, WorkSeconds: 1 } && alt3.Size() == "$500 worth", "Alt+3 buys $500 worth at the ask plus 2.5%, working for 1 second");
     Check(OrderHotkeys.TryParseKeys("Alt+3", out m, out vk) && m == HotkeyListener.Alt && vk == '3', "Alt+3 is Alt and the 3 key");
-    Check(OrderHotkeys.Decide(alt3, [svre], rth).Ticket == new IbkrOrderTicket("SVRE", true, 1000, "LMT", 0.9024, double.NaN, "DAY")
+    Check(OrderHotkeys.Decide(alt3, [svre], rth).Ticket == new IbkrOrderTicket("SVRE", true, 554, "LMT", 0.9024, double.NaN, "DAY")
         && OrderHotkeys.Decide(alt3, [svre], Utc(18, 12, 0)).Ticket?.Tif == "DAY",
-        "Alt+3, one depth open: buy 1,000 SVRE, DAY limit 0.9024, premarket too");
+        "Alt+3, one depth open: buy 554 SVRE, all $500 pays for at the DAY limit of 0.9024, premarket too");
     var withAlt3 = new List<(uint, uint)> { (HotkeyListener.Alt, '1'), (HotkeyListener.Alt, '2'), (HotkeyListener.Alt, '3') };
     Check(OrderHotkeys.OnKeyDown(withAlt3, '3', HotkeyListener.Alt, false, true, true) == (2, true) && OrderHotkeys.OnKeyDown(withAlt3, '3', 0, false, true, false) == (-1, false)
         && OrderHotkeys.OnKeyDown(withAlt3, '3', HotkeyListener.Alt, false, false, false) == (-1, false),
@@ -4275,7 +4275,7 @@ async Task RunHotkey()
     var blocked = OrderHotkeys.Decide(alt1, [zbao], rth, restricted);
     Check(blocked.Ticket == null && blocked.Problem == $"IBKR won't let you open a position in ZBAO ({compliance})", $"Alt+1 on restricted ZBAO, flat: nothing, with IBKR's reason ({blocked.Problem})");
     Check(OrderHotkeys.Decide(alt1, [zbao with { Position = 1000 }], rth, restricted).Ticket == null, "adding to a long in it: nothing either");
-    Check(OrderHotkeys.Decide(alt3, [zbao with { Position = -1000 }], rth, restricted).Ticket is { Buy: true, Quantity: 1000 }, "a buy that covers a short goes");
+    Check(OrderHotkeys.Decide(alt3, [zbao with { Position = -1000 }], rth, restricted).Ticket is { Buy: true, Quantity: > 0 }, "a buy that covers a short goes");
     Check(OrderHotkeys.Decide(shiftZ, [zbao with { Position = 1000 }], rth, restricted).Ticket is { Buy: false, Quantity: 1000 }, "Shift+Z selling a long in it goes");
     Check(OrderHotkeys.Decide(alt1, [svre], rth, restricted).Ticket != null && OrderHotkeys.Decide(alt1, [zbao], rth).Ticket != null,
         "a stock without a reason, or no lookup at all, sends as before");
