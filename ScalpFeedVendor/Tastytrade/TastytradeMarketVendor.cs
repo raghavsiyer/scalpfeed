@@ -455,7 +455,7 @@ internal sealed class TastytradeMarketVendor : Vendor, IFeedSink
         {
             int sort = 100;
             foreach (var (id, name, text) in TodayInfo.Rows(this.Today(state, DateTime.UtcNow)))
-                items.Add(FloatItem(id, name, text, sort++, "Today"));
+                items.Add(FloatItem(id, name, text, sort++, TodayGroup));
         }
 
         return items.Count > 0 ? items : null;
@@ -507,7 +507,7 @@ internal sealed class TastytradeMarketVendor : Vendor, IFeedSink
         }
     }
 
-    private static AdditionalInfoItem CompanyItem(string id, string name, string value, int sortIndex) => FloatItem(id, name, value, sortIndex, "Company");
+    private static AdditionalInfoItem CompanyItem(string id, string name, string value, int sortIndex) => FloatItem(id, name, value, sortIndex, CompanyGroup);
 
     /// <summary>A stock's sector came in from IBKR (IbkrRestrictions.SectorKnown): its rows go again, for Symbol Info.</summary>
     private void OnSectorKnown(string ibkrKey)
@@ -519,7 +519,13 @@ internal sealed class TastytradeMarketVendor : Vendor, IFeedSink
         }
     }
 
-    private static AdditionalInfoItem FloatItem(string id, string name, string value, int sortIndex, string group = "Float") => new()
+    // Numbered as Quantower numbers its own Symbol Info groups ("#10.General", "#20.Trading info"), to come before them
+    // (your request, 2026-12-01): Today first, then Float, then Company.
+    private const string TodayGroup = "#01.Today";
+    private const string FloatGroup = "#02.Float";
+    private const string CompanyGroup = "#03.Company";
+
+    private static AdditionalInfoItem FloatItem(string id, string name, string value, int sortIndex, string group = FloatGroup) => new()
     {
         Id = id,
         NameKey = name,
