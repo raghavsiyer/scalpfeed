@@ -363,7 +363,11 @@ internal sealed class DepthLadderView(Indicator owner)
                         : askBars.Count > 0 ? (float)converter.GetChartY(askBars[0].Price) : area.Bottom;
                     float line = graphics.MeasureString("Bids", this.bold).Height;
                     float block = line * ((readout ? 1 : 0) + (settings.Ofi ? 1 : 0) + (settings.Flow ? 1 : 0));
-                    float y = Math.Max(area.Top + 2, Math.Min(float.IsFinite(under) ? under + 3 : area.Bottom, area.Bottom - block - 2));
+                    // Never on the LULD bands' lines or labels (your request, 2026-12-01): just under or over them.
+                    var luldMarks = this.LuldMarks(graphics, converter, area, luld, stock, settings)
+                        .Select(m => float.IsFinite(m.LineY) ? (Math.Min(m.Top, m.LineY - 1), Math.Max(m.Top + m.Size.Height, m.LineY + 1)) : (m.Top, m.Top + m.Size.Height))
+                        .ToList();
+                    float y = DepthLadder.ClearOf(float.IsFinite(under) ? under + 3 : area.Bottom, block, area.Top + 2, area.Bottom - 2, luldMarks);
                     if (readout)
                     {
                         this.DrawReadout(graphics, area, y, BookBaseline.Near(bids) / usual.Near, BookBaseline.Near(asks) / usual.Near, settings);
@@ -539,32 +543,49 @@ internal sealed class DepthLadderView(Indicator owner)
             graphics.SmoothingMode = SmoothingMode.None;
             using var pen = new Pen(settings.LuldColour, 1) { DashStyle = DashStyle.Dash };
             using var brush = new SolidBrush(settings.LuldColour);
-            foreach (var (price, rough, upper) in new[] { (luld.Up, luld.UpRough, true), (luld.Down, luld.DownRough, false) })
+            foreach (var mark in this.LuldMarks(graphics, converter, area, luld, stock, settings))
             {
-                if (double.IsNaN(price))
-                    continue;
-
-                float y = (float)converter.GetChartY(price);
-                if (!float.IsFinite(y))
-                    continue;
-
-                bool above = y < area.Top, below = y > area.Bottom;
-                if (!above && !below)
-                    graphics.DrawLine(pen, area.Left, y, area.Right, y);
-
-                string text = $"{(upper ? "LU" : "LD")} {(rough ? "~" : "")}{stock.FormatPrice(price)}{(above ? " ▲" : below ? " ▼" : "")}";
-                var size = graphics.MeasureString(text, this.bold);
-                // Pinned above, under the FRVP button, not on it (2026-12-01).
-                float top = above ? StackTop(area)
-                    : below ? area.Bottom - size.Height - 2
-                    : upper ? y - size.Height - 1 : y + 1;
-                graphics.DrawString(text, this.bold, brush, area.Right - size.Width - 4, Math.Clamp(top, area.Top, area.Bottom - size.Height));
+                if (float.IsFinite(mark.LineY))
+                    graphics.DrawLine(pen, area.Left, mark.LineY, area.Right, mark.LineY);
+                graphics.DrawString(mark.Text, this.bold, brush, area.Right - mark.Size.Width - 4, mark.Top);
             }
         }
         finally
         {
             graphics.Restore(state);
         }
+    }
+
+    /// <summary>
+    /// Each LULD band as it's drawn: its label's text, top and size, and its line's height on the chart, NaN when the band
+    /// is off the chart and its label pinned to the edge. None with the bands off or unknown.
+    /// </summary>
+    private List<(string Text, float Top, SizeF Size, float LineY)> LuldMarks(Graphics graphics, IChartWindowCoordinatesConverter converter, Rectangle area, DepthLadder.LuldBands luld, Symbol stock, DepthLadderLook settings)
+    {
+        var marks = new List<(string Text, float Top, SizeF Size, float LineY)>();
+        if (!settings.Luld)
+            return marks;
+
+        foreach (var (price, rough, upper) in new[] { (luld.Up, luld.UpRough, true), (luld.Down, luld.DownRough, false) })
+        {
+            if (double.IsNaN(price))
+                continue;
+
+            float y = (float)converter.GetChartY(price);
+            if (!float.IsFinite(y))
+                continue;
+
+            bool above = y < area.Top, below = y > area.Bottom;
+            string text = $"{(upper ? "LU" : "LD")} {(rough ? "~" : "")}{stock.FormatPrice(price)}{(above ? " ▲" : below ? " ▼" : "")}";
+            var size = graphics.MeasureString(text, this.bold);
+            // Pinned above, under the FRVP button, not on it (2026-12-01).
+            float top = above ? StackTop(area)
+                : below ? area.Bottom - size.Height - 2
+                : upper ? y - size.Height - 1 : y + 1;
+            marks.Add((text, Math.Clamp(top, area.Top, Math.Max(area.Top, area.Bottom - size.Height)), size, above || below ? float.NaN : y));
+        }
+
+        return marks;
     }
 
     /// <summary>

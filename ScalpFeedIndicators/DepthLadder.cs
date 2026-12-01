@@ -251,6 +251,27 @@ internal static class DepthLadder
     public static float LogLength(double shares, double median, float perDoubling) =>
         shares > 0 && median > 0 ? (float)Math.Max(0, perDoubling * (1 + Math.Log2(shares / median))) : 0;
 
+    /// <summary>
+    /// Where a block of text height tall goes (your request, 2026-12-01): at preferred if it can be, within top to bottom
+    /// and clear by gap of each of avoid, the top and bottom of something else drawn there, as the LULD bands' lines and
+    /// labels. Otherwise the nearest clear place under preferred, just under one of them, so it stays off what's above it
+    /// (the ladder's bid bars); with none, the nearest over it. Preferred, kept within top to bottom, when nowhere is clear.
+    /// </summary>
+    public static float ClearOf(float preferred, float height, float top, float bottom, IReadOnlyList<(float Top, float Bottom)> avoid, float gap = 2)
+    {
+        float lowest = Math.Max(top, bottom - height);
+        float Within(float y) => Math.Max(top, Math.Min(y, lowest));
+        bool Free(float y) => y >= top - 0.01f && y <= lowest + 0.01f && avoid.All(a => !(y < a.Bottom + gap && y + height > a.Top - gap));
+
+        float start = Within(preferred);
+        if (Free(start))
+            return start;
+
+        var places = avoid.SelectMany(a => new[] { a.Bottom + gap, a.Top - height - gap }).Where(Free).ToList();
+        var under = places.Where(y => y >= start).ToList();
+        return under.Count > 0 ? under.Min() : places.Count > 0 ? places.Max() : start;
+    }
+
     /// <summary>A row's size as the Market Depth panel reads it: whole hundreds, at least 1.</summary>
     public static double Hundreds(double shares) => Math.Max(1, Math.Floor(shares / SharesPerUnit));
 }

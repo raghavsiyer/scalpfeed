@@ -2734,6 +2734,19 @@ void RunDepthLadder()
     sellAccel.Clear();
     Check(double.IsNaN(sellAccel.Read(60_000)), "cleared for another stock");
 
+    // The readout's lines kept clear of the LULD bands' lines and labels (your request, 2026-12-01).
+    Check(DepthLadder.ClearOf(100, 45, 0, 500, []) == 100 && DepthLadder.ClearOf(100, 45, 0, 500, [(300, 320)]) == 100,
+        "nothing in the way: where it was asked for");
+    Check(DepthLadder.ClearOf(100, 45, 0, 500, [(120, 140)]) == 142 && DepthLadder.ClearOf(100, 45, 0, 500, [(95, 105)]) == 107,
+        "the LD band's line and label in the way: just under them (142; 107)");
+    Check(DepthLadder.ClearOf(100, 45, 0, 500, [(110, 135)]) == 137,
+        "under them even where over would be nearer (63), so it stays off the bid bars above");
+    Check(DepthLadder.ClearOf(480, 45, 0, 500, [(470, 490)]) == 423,
+        "at the chart's bottom with the LD label pinned there: up over it, as there's no room under");
+    Check(DepthLadder.ClearOf(100, 45, 0, 500, [(120, 140), (142, 200)]) == 202,
+        "just under the first is on the second, so under that");
+    Check(DepthLadder.ClearOf(10, 45, 0, 60, [(0, 60)]) == 10, "nowhere clear on a tiny chart: where it was asked for");
+
     // The book's depth OFI (your request, 2026-12-01), shown under the readout too.
     DepthLadder.Row[] ofiBids = [new(10.03, 500), new(10.02, 300), new(10.01, 200), new(10.00, 1_000), new(9.99, 400)];
     DepthLadder.Row[] ofiAsks = [new(10.04, 100), new(10.05, 900), new(10.06, 300), new(10.07, 200), new(10.08, 500)];
