@@ -23,11 +23,51 @@ internal sealed class ZoomGuard(Indicator owner)
     private bool offLogged;
     private int logged;
 
+    /// <summary>Where a direction seen zooming out is kept, so later loads start confirmed: "down" or "up".</summary>
+    public static string ConfirmedPath => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".scalpfeed", "zoom-direction.txt");
+
     /// <param name="outIsDown">True when the wheel turning down zooms out.</param>
     public void Start(int minWidth, bool outIsDown)
     {
         this.limit.MinWidth = Math.Max(0, minWidth);
         this.limit.OutIsDown = outIsDown;
+        this.limit.ConfirmedBefore = ReadConfirmed() == Name(outIsDown);
+    }
+
+    private static string Name(bool outIsDown) => outIsDown ? "down" : "up";
+
+    private static string ReadConfirmed()
+    {
+        try
+        {
+            return File.Exists(ConfirmedPath) ? File.ReadAllText(ConfirmedPath).Trim() : null;
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>Keeps or forgets the confirmed direction, as this chart has just seen it.</summary>
+    private void KeepConfirmed()
+    {
+        try
+        {
+            if (this.limit.NewlyConfirmed)
+            {
+                this.limit.Kept();
+                File.WriteAllText(ConfirmedPath, Name(this.limit.OutIsDown));
+                this.Log($"zoom limit: wheel {Name(this.limit.OutIsDown)} seen zooming out, kept for later loads", always: true);
+            }
+            else if (this.limit.Off && ReadConfirmed() == Name(this.limit.OutIsDown))
+            {
+                File.Delete(ConfirmedPath);
+            }
+        }
+        catch (Exception)
+        {
+            // Only a convenience: the next load confirms it again.
+        }
     }
 
     /// <summary>The widest candles it listens at: near enough the limit that a swipe can't jump past it between paints.</summary>
@@ -42,7 +82,10 @@ internal sealed class ZoomGuard(Indicator owner)
         string id = chart?.ID;
 
         if (this.attached != null)
+        {
             this.limit.Seen(width);
+            this.KeepConfirmed();
+        }
 
         if (this.limit.Off && !this.offLogged)
         {
@@ -55,6 +98,8 @@ internal sealed class ZoomGuard(Indicator owner)
 
         if (near && this.attached == null)
         {
+            // Another chart may have confirmed the direction since this one loaded.
+            this.limit.ConfirmedBefore |= ReadConfirmed() == Name(this.limit.OutIsDown);
             chart.MouseWheel += this.OnWheel;
             this.attached = chart;
             this.attachedId = id;

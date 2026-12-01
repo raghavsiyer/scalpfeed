@@ -1783,6 +1783,30 @@ void RunZoomLimit()
 
     var off = new ZoomLimit { MinWidth = 0 };
     Check(!off.Wheel(down, false, false, 1), "with no limit set, nothing is dropped");
+
+    // JEM, 2026-12-01 15:55-15:56 ET: confirmed, then zoom-outs right after zoom-ins looked like widening.
+    var kept = Down(7, 3);
+    Check(kept.NewlyConfirmed, "confirming it for the first time says so, for the guard to keep it in a file");
+    kept.Kept();
+    for (int i = 0; i < 3; i++)
+    {
+        kept.Wheel(down, false, false, 5);
+        kept.Seen(6);
+    }
+
+    Check(kept.Confirmed && !kept.Off && !kept.NewlyConfirmed && kept.Wheel(down, false, false, 3), "a few zoom-outs that seemed to widen, among four that narrowed, don't undo it: still dropped at the limit");
+
+    var loaded = new ZoomLimit { MinWidth = 3, ConfirmedBefore = true };
+    Check(loaded.Wheel(down, false, false, 3) && !loaded.Wheel(up, false, false, 3), "confirmed on an earlier load: dropped at the limit from the start, zooming in still goes through");
+
+    var flipped = new ZoomLimit { MinWidth = 3, ConfirmedBefore = true };
+    for (int w = 4; w < 7; w++)
+    {
+        flipped.Wheel(down, false, false, w);
+        flipped.Seen(w + 1);
+    }
+
+    Check(flipped.Off && !flipped.Confirmed && !flipped.Wheel(down, false, false, 3), "confirmed before, but now down only widens (touchpad direction switched): off, nothing dropped");
 }
 
 // Each stock's country for the Float column (your request, 2026-11-30): FMP's company profile, one call per stock, once.

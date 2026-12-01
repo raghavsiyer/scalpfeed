@@ -14,7 +14,12 @@ namespace ScalpFeedIndicators;
 /// - Nothing is dropped until that direction has been seen narrowing the candles, at least twice and twice as often
 ///   as widening them, as it does on the way down to the limit. So if the setting is the wrong way round, nothing is
 ///   ever dropped: no limit is better than a chart that's stuck.
-/// - Seen widening them three times, more than narrowing, it's taken as the wrong way round and stops for good.
+/// - Once seen, it stays confirmed, and the chart's guard keeps that in a file, so later loads start confirmed
+///   (ConfirmedBefore). The first fixed version kept weighing the evidence and lost it: zooming out right after zooming
+///   in, the width still catching up on the zoom-in looked like the zoom-out widening the candles, so it let JEM
+///   through to 1 px again (2026-12-01, 15:55-15:56 ET).
+/// - Seen widening them three times, more than twice as often as narrowing, it's taken as the wrong way round and stops
+///   for good, whatever an earlier load confirmed.
 /// Nothing here needs Quantower.
 /// </summary>
 internal sealed class ZoomLimit
@@ -26,6 +31,13 @@ internal sealed class ZoomLimit
     private int widthBefore;
     private int narrowed;
     private int widened;
+    private bool latched;
+
+    /// <summary>The set direction was confirmed on an earlier load.</summary>
+    public bool ConfirmedBefore { get; set; }
+
+    /// <summary>True once, when this chart first confirms the direction itself, for the guard to keep.</summary>
+    public bool NewlyConfirmed { get; private set; }
 
     /// <summary>The candle width in pixels it won't zoom out past; 0 is no limit.</summary>
     public int MinWidth { get; set; }
@@ -33,11 +45,14 @@ internal sealed class ZoomLimit
     /// <summary>True when the wheel turning down (a negative delta) zooms out, false when up does.</summary>
     public bool OutIsDown { get; set; } = true;
 
-    /// <summary>The set direction has been seen zooming out, so it can be dropped at the limit.</summary>
-    public bool Confirmed => this.narrowed >= ConfirmAfter && this.narrowed >= 2 * this.widened;
+    /// <summary>The set direction has been seen zooming out, here or on an earlier load, so it can be dropped at the limit.</summary>
+    public bool Confirmed => !this.Off && (this.ConfirmedBefore || this.latched);
+
+    /// <summary>Takes back NewlyConfirmed once the guard has kept it.</summary>
+    public void Kept() => this.NewlyConfirmed = false;
 
     /// <summary>The set direction has been seen zooming in: the setting's the wrong way round, so nothing is dropped.</summary>
-    public bool Off => this.widened >= ReversedAfter && this.widened > this.narrowed;
+    public bool Off => this.widened >= ReversedAfter && this.widened > 2 * this.narrowed;
 
     /// <summary>Whether this wheel event zooms out, by the setting: plain wheel only.</summary>
     public bool ZoomsOut(int delta, bool ctrl, bool shift) => !ctrl && !shift && delta != 0 && (this.OutIsDown ? delta < 0 : delta > 0);
@@ -52,7 +67,7 @@ internal sealed class ZoomLimit
         if (this.MinWidth <= 0 || !this.ZoomsOut(delta, ctrl, shift))
             return false;
 
-        if (width <= this.MinWidth && this.Confirmed && !this.Off)
+        if (width <= this.MinWidth && this.Confirmed)
             return true;
 
         this.pending = true;
@@ -71,5 +86,11 @@ internal sealed class ZoomLimit
             this.narrowed++;
         else
             this.widened++;
+
+        if (!this.latched && this.narrowed >= ConfirmAfter && this.narrowed >= 2 * this.widened)
+        {
+            this.latched = true;
+            this.NewlyConfirmed = !this.ConfirmedBefore;
+        }
     }
 }
