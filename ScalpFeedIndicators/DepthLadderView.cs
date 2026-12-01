@@ -343,7 +343,12 @@ internal sealed class DepthLadderView(Indicator owner)
                 if (settings.Pulls)
                     this.DrawPulls(graphics, converter, area, lengthOf, settings, height, tick);
                 if (settings.BookReadout && usual.Near > 0)
-                    this.DrawReadout(graphics, area, BookBaseline.Near(bids) / usual.Near, BookBaseline.Near(asks) / usual.Near, settings);
+                {
+                    // Under the ladder's last bid bar (your request, 2026-12-01), where a bid bar hangs from its price.
+                    float under = bidBars.Count > 0 ? (float)converter.GetChartY(bidBars[^1].Price) + height
+                        : askBars.Count > 0 ? (float)converter.GetChartY(askBars[0].Price) : area.Bottom;
+                    this.DrawReadout(graphics, area, under, BookBaseline.Near(bids) / usual.Near, BookBaseline.Near(asks) / usual.Near, settings);
+                }
                 this.shown = true;
             }
             finally
@@ -519,8 +524,8 @@ internal sealed class DepthLadderView(Indicator owner)
 
                 string text = $"{(upper ? "LU" : "LD")} {(rough ? "~" : "")}{stock.FormatPrice(price)}{(above ? " ▲" : below ? " ▼" : "")}";
                 var size = graphics.MeasureString(text, this.bold);
-                // Pinned above, under the FRVP button and the readout, not on them (your request, 2026-12-01).
-                float top = above ? StackTop(area) + (settings.BookReadout ? graphics.MeasureString("Bids", this.bold).Height + 2 : 0)
+                // Pinned above, under the FRVP button, not on it (2026-12-01).
+                float top = above ? StackTop(area)
                     : below ? area.Bottom - size.Height - 2
                     : upper ? y - size.Height - 1 : y + 1;
                 graphics.DrawString(text, this.bold, brush, area.Right - size.Width - 4, Math.Clamp(top, area.Top, area.Bottom - size.Height));
@@ -533,21 +538,24 @@ internal sealed class DepthLadderView(Indicator owner)
     }
 
     /// <summary>
-    /// Where the chart's top right stack starts: under the FRVP button (FixedRangeView), which the readout sat on top of
-    /// (your request, 2026-12-01). The readout first, then the LULD band's label when it's pinned above the chart.
+    /// Under the FRVP button (FixedRangeView) in the chart's top right, for the LULD band's label when it's pinned above
+    /// the chart, as it sat on the button (2026-12-01).
     /// </summary>
     private static float StackTop(Rectangle area) => area.Top + FixedRangeView.ButtonBottom + 4;
 
     /// <summary>
-    /// Each side's 5 nearest levels against the stock's usual (your choice, 2026-12-01), at the top right under the FRVP
-    /// button: "Bids 0.6x · Asks 2.1x", each side in its own colour, to see the book thin out or stack up as it happens.
+    /// Each side's 5 nearest levels against the stock's usual (your choice, 2026-12-01): "Bids 0.6x · Asks 2.1x", each side
+    /// in its own colour, to see the book thin out or stack up as it happens. Right under the ladder's last bid bar (your
+    /// request, the same day, after the top right, where it sat on the FRVP button), kept on the chart when that's off it.
     /// </summary>
-    private void DrawReadout(Graphics graphics, Rectangle area, double bids, double asks, DepthLadderLook settings)
+    private void DrawReadout(Graphics graphics, Rectangle area, float under, double bids, double asks, DepthLadderLook settings)
     {
         string bidText = $"Bids {bids:0.0}x", gap = "  ·  ", askText = $"Asks {asks:0.0}x";
         float bidWidth = graphics.MeasureString(bidText, this.bold).Width, gapWidth = graphics.MeasureString(gap, this.bold).Width;
         float askWidth = graphics.MeasureString(askText, this.bold).Width;
-        float x = area.Right - bidWidth - gapWidth - askWidth - 6, y = StackTop(area);
+        float textHeight = graphics.MeasureString(bidText, this.bold).Height;
+        float x = area.Right - bidWidth - gapWidth - askWidth - 6;
+        float y = Math.Max(area.Top + 2, Math.Min(float.IsFinite(under) ? under + 3 : area.Bottom, area.Bottom - textHeight - 2));
         using var bidBrush = new SolidBrush(settings.Bid);
         using var askBrush = new SolidBrush(settings.Ask);
         using var gray = new SolidBrush(Color.FromArgb(200, 200, 200, 200));
