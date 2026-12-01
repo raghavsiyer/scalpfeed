@@ -272,8 +272,10 @@ public sealed class KeyMovingAverages : Indicator
     [InputParameter("Depth ladder tier: $20 and up (shares)", 135, 100, 100_000_000, 100, 0)]
     public int DepthLadderOver20 = 2_000;
 
-    [InputParameter("Depth ladder width (pixels)", 136, 20, 600, 5, 0)]
-    public int DepthLadderWidth = 120;
+    // 180 pixels (your request, 2026-12-01, from 120): only how long a full-colour bar is drawn. A new name, so a
+    // workspace that saved 120 doesn't keep it.
+    [InputParameter("Depth ladder width (pixels at full colour)", 136, 20, 600, 5, 0)]
+    public int DepthLadderWidth = 180;
 
     [InputParameter("Depth ladder bid colour", 137)]
     public Color DepthLadderBid = Color.FromArgb(38, 166, 154);
