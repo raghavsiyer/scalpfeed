@@ -39,8 +39,8 @@ internal static class TapeCorner
 /// The tape on the chart (your request, 2026-11-30), from the chart stock's prints as they arrive (Symbol.NewLast), the
 /// same tape the time and sales panel shows, odd lots and all. The list: the latest prints, newest on top, time, price
 /// and size, green at the ask, red at the bid, grey between, brighter outside the quote, big prints in bold. The dots:
-/// each print at its price, its trail ending 5% of the chart's width in from the right edge, over the depth ladder (your
-/// choice, the same day, after left of the ladder and then the very edge), bigger for more shares, drifting left and
+/// each print at its price, its trail ending at the chart's right edge, over the depth ladder (your choice, 2026-12-01,
+/// back from 5% of the chart's width in; a setting still moves it in), bigger for more shares, drifting left and
 /// fading out. A big print, the largest dot and a bold row, is by default one among the stock's biggest: the size at
 /// the top 1% of its round-lot prints in the last 30 minutes (PrintBaseline; your choice, 2026-11-30), so a dot shows
 /// how unusual a print is for this stock rather than how it compares with the last minute, which on a busy minute made

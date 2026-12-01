@@ -359,10 +359,10 @@ public sealed class KeyMovingAverages : Indicator
     [InputParameter("Tape dots trail width (pixels)", 165, 0, 600, 5, 0)]
     public int TapeTrailWidth = 80;
 
-    // 5% of the chart's width in from the right edge (your choice, 2026-11-30, after left of the depth ladder and then
-    // the very edge the same day).
-    [InputParameter("Tape dots end from the right edge (% of the chart's width)", 170, 0, 90, 1, 0)]
-    public double TapeDotsGapPercent = 5;
+    // The very right edge, over the depth ladder (your choice, 2026-12-01, back from 5% in). A new name, so a workspace
+    // that saved the 5% doesn't keep it.
+    [InputParameter("Tape dots end in from the right edge (% of the chart's width, 0 = the edge)", 170, 0, 90, 1, 0)]
+    public double TapeDotsGapPercent = 0;
 
     // 10% of the minute's volume (your choice, 2026-11-30, back from 5% the same day). A new name each time, so a
     // workspace that saved an earlier default doesn't keep it.
