@@ -246,8 +246,9 @@ public sealed class KeyMovingAverages : Indicator
     })]
     public int DepthLadderColours = DepthLadderBaseline;
 
-    [InputParameter("Depth ladder: a median-sized level is (pixels)", 152, 5, 400, 5, 0)]
-    public int DepthLadderUsualLength = 40;
+    // 20 pixels (your choice, 2026-12-01, from 40). A new name, so a workspace that saved 40 doesn't keep it.
+    [InputParameter("Depth ladder: a median-sized level draws (pixels)", 152, 5, 400, 5, 0)]
+    public int DepthLadderUsualLength = 20;
 
     [InputParameter("Depth ladder: bids and asks against usual (top right)", 153)]
     public bool DepthLadderBookReadout = true;
