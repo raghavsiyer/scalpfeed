@@ -359,6 +359,11 @@ public sealed class KeyMovingAverages : Indicator
     })]
     public int TapeBigBy = ScalpFeedIndicators.TapeBig.Stock;
 
+    // Zoomed out past this, 10-second candles go under a pixel wide and look broken up (your request, 2026-12-01).
+    // ZoomGuard drops the wheel events that would zoom out further; 0 turns it off.
+    [InputParameter("Chart zooms out no further than (pixels per candle, 0 = no limit)", 180, 0, 20, 1, 0)]
+    public int MinCandleWidth = 3;
+
     [InputParameter("Tape big print: the stock's top (% of its prints)", 172, 0.1, 50, 0.1, 1)]
     public double TapeBigTopPercent = 1;
 
@@ -396,6 +401,7 @@ public sealed class KeyMovingAverages : Indicator
     private FixedRangeView fixedRanges;
     private DepthLadderView depthLadder;
     private TapeView tapeView;
+    private ZoomGuard zoomGuard;
     private bool showTape;
     private Indicator macdVBuiltIn;
     private bool showMacdV;
@@ -606,6 +612,9 @@ public sealed class KeyMovingAverages : Indicator
             shown.Add("tape");
         }
 
+        this.zoomGuard ??= new ZoomGuard(this);
+        this.zoomGuard.Start(this.MinCandleWidth);
+
         this.shortName = shown.Count > 0 ? $"MAs ({string.Join(", ", shown)})" : "MAs (none)";
         this.Trace("init done", this.LineColours());
         this.seenColours = this.LinesSeries.Select(l => l.Color).ToArray();
@@ -628,6 +637,7 @@ public sealed class KeyMovingAverages : Indicator
             this.depthLadder?.Paint(args);
         if (this.showTape)
             this.tapeView?.Paint(args);
+        this.zoomGuard?.Paint();
     }
 
     protected override void OnUpdate(UpdateArgs args)
@@ -752,6 +762,7 @@ public sealed class KeyMovingAverages : Indicator
         this.fixedRanges?.Stop();
         this.depthLadder?.Stop();
         this.tapeView?.Stop();
+        this.zoomGuard?.Stop();
         this.vwap?.Clear();
         this.vwap = null;
         this.vwapStartsLogged.Clear();

@@ -260,6 +260,9 @@ switch (args[0])
     case "country":
         await RunCountry();
         break;
+    case "zoomlimit":
+        RunZoomLimit();
+        break;
     case "vpoc":
         await RunVpoc();
         break;
@@ -1726,6 +1729,40 @@ void RunMacdV()
 }
 
 // The float from stockanalysis.com through Firecrawl, against canned answers: nothing is sent anywhere.
+// The chart's zoom-out limit (ZoomLimit; your request, 2026-12-01): learns which wheel gesture zooms out, then drops it at the limit.
+void RunZoomLimit()
+{
+    var zoom = new ZoomLimit { MinWidth = 3 };
+    int swipeDown = ZoomLimit.KeyOf(false, false, -120), swipeUp = ZoomLimit.KeyOf(false, false, 120), pinchIn = ZoomLimit.KeyOf(true, false, -120);
+    Check(swipeDown != swipeUp && swipeDown != pinchIn && ZoomLimit.KeyOf(false, true, -1) != swipeDown, "each gesture its own: direction, Ctrl, Shift");
+
+    Check(!zoom.Wheel(swipeDown, 3), "at the limit, a gesture not yet seen to zoom out goes through");
+    zoom.Seen(2);
+    Check(zoom.ZoomsOut(swipeDown) && zoom.Wheel(swipeDown, 2), "once it's made the candles narrower, it's dropped at or below the limit");
+    Check(!zoom.Wheel(swipeUp, 2), "the other way goes through");
+    zoom.Seen(4);
+    Check(!zoom.ZoomsOut(swipeUp) && !zoom.Wheel(swipeUp, 4), "and is known to zoom in");
+    Check(!zoom.Wheel(swipeDown, 4), "above the limit, zooming out goes through");
+    zoom.Seen(3);
+    Check(zoom.Wheel(swipeDown, 3), "down to the limit, and no further");
+
+    var scroll = new ZoomLimit { MinWidth = 3 };
+    int shiftDown = ZoomLimit.KeyOf(false, true, -120);
+    Check(!scroll.Wheel(shiftDown, 3), "a gesture that scrolls");
+    scroll.Seen(3);
+    Check(!scroll.ZoomsOut(shiftDown) && !scroll.Wheel(shiftDown, 3), "leaves the width alone, so it's never dropped");
+
+    var pinch = new ZoomLimit { MinWidth = 3 };
+    pinch.Wheel(pinchIn, 10);
+    pinch.Wheel(swipeDown, 8);
+    Check(pinch.ZoomsOut(pinchIn) && !pinch.ZoomsOut(swipeDown), "learned from the next event too, not only at a paint: the pinch made 10 into 8");
+
+    var off = new ZoomLimit { MinWidth = 0 };
+    off.Wheel(swipeDown, 3);
+    off.Seen(1);
+    Check(!off.Wheel(swipeDown, 1), "with no limit set, nothing is dropped");
+}
+
 // Each stock's country for the Float column (your request, 2026-11-30): FMP's company profile, one call per stock, once.
 async Task RunCountry()
 {
