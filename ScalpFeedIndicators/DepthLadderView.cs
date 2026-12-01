@@ -519,7 +519,8 @@ internal sealed class DepthLadderView(Indicator owner)
 
                 string text = $"{(upper ? "LU" : "LD")} {(rough ? "~" : "")}{stock.FormatPrice(price)}{(above ? " ▲" : below ? " ▼" : "")}";
                 var size = graphics.MeasureString(text, this.bold);
-                float top = above ? area.Top + 2
+                // Pinned above, under the FRVP button and the readout, not on them (your request, 2026-12-01).
+                float top = above ? StackTop(area) + (settings.BookReadout ? graphics.MeasureString("Bids", this.bold).Height + 2 : 0)
                     : below ? area.Bottom - size.Height - 2
                     : upper ? y - size.Height - 1 : y + 1;
                 graphics.DrawString(text, this.bold, brush, area.Right - size.Width - 4, Math.Clamp(top, area.Top, area.Bottom - size.Height));
@@ -532,15 +533,21 @@ internal sealed class DepthLadderView(Indicator owner)
     }
 
     /// <summary>
-    /// Each side's 5 nearest levels against the stock's usual (your choice, 2026-12-01), at the top right: "Bids 0.6x ·
-    /// Asks 2.1x", each side in its own colour, to see the book thin out or stack up as it happens.
+    /// Where the chart's top right stack starts: under the FRVP button (FixedRangeView), which the readout sat on top of
+    /// (your request, 2026-12-01). The readout first, then the LULD band's label when it's pinned above the chart.
+    /// </summary>
+    private static float StackTop(Rectangle area) => area.Top + FixedRangeView.ButtonBottom + 4;
+
+    /// <summary>
+    /// Each side's 5 nearest levels against the stock's usual (your choice, 2026-12-01), at the top right under the FRVP
+    /// button: "Bids 0.6x · Asks 2.1x", each side in its own colour, to see the book thin out or stack up as it happens.
     /// </summary>
     private void DrawReadout(Graphics graphics, Rectangle area, double bids, double asks, DepthLadderLook settings)
     {
         string bidText = $"Bids {bids:0.0}x", gap = "  ·  ", askText = $"Asks {asks:0.0}x";
         float bidWidth = graphics.MeasureString(bidText, this.bold).Width, gapWidth = graphics.MeasureString(gap, this.bold).Width;
         float askWidth = graphics.MeasureString(askText, this.bold).Width;
-        float x = area.Right - bidWidth - gapWidth - askWidth - 6, y = area.Top + 4;
+        float x = area.Right - bidWidth - gapWidth - askWidth - 6, y = StackTop(area);
         using var bidBrush = new SolidBrush(settings.Bid);
         using var askBrush = new SolidBrush(settings.Ask);
         using var gray = new SolidBrush(Color.FromArgb(200, 200, 200, 200));

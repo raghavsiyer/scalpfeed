@@ -60,6 +60,10 @@ internal sealed class FixedRangeView(Indicator owner)
     private static readonly Color Anchor = Color.FromArgb(41, 98, 255);
     private static readonly Color Lit = Color.FromArgb(235, 235, 235);
     private static readonly Size ButtonSize = new(40, 18);
+    private const int ButtonTop = 6;
+
+    /// <summary>How far down from the chart's top the button reaches; the depth ladder's readout goes under it.</summary>
+    internal static int ButtonBottom => ButtonTop + ButtonSize.Height;
 
     private enum Doing
     {
@@ -148,7 +152,7 @@ internal sealed class FixedRangeView(Indicator owner)
             {
                 name = this.symbolName = VolumeAtPriceShare.SymbolOf(symbol.Id);
                 this.area = at;
-                this.button = new RectangleF(at.Right - ButtonSize.Width - 6, at.Top + 6, ButtonSize.Width, ButtonSize.Height);
+                this.button = new RectangleF(at.Right - ButtonSize.Width - 6, at.Top + ButtonTop, ButtonSize.Width, ButtonSize.Height);
                 now = this.doing;
                 if (now is Doing.Last or Doing.Dragging && this.under is var (startMs, endMs))
                     placing = this.Between(startMs, endMs);
