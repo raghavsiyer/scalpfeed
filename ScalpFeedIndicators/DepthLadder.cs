@@ -440,6 +440,119 @@ internal sealed class LevelWatch(long settleMs)
     }
 }
 
+/// <param name="Level">The usual size of one of the 10 levels nearest the price, either side: their average.</param>
+/// <param name="Near">The usual total of the 5 levels nearest the price on one side.</param>
+internal readonly record struct BookUsual(double Level, double Near)
+{
+    public bool Known => this.Level > 0;
+}
+
+/// <summary>
+/// What this stock's book usually looks like, for the depth ladder's bars (your choice, 2026-12-01): the time to clear
+/// scale shrank every bar when trading sped up, as the same shares clear faster, and you wanted to see the book itself
+/// thicken and thin. Sampled every 2 seconds from the book the ladder reads: the sizes of the 10 levels nearest the price
+/// on each side, and each side's total over its 5 nearest. The usual level is the average of the last 30 minutes'
+/// samples, the usual side total their median, known once they span 30 seconds. Nothing here needs Quantower. Locks for
+/// itself.
+/// </summary>
+internal sealed class BookBaseline
+{
+    public const long WindowMs = 30 * 60_000;
+    public const long SampleEveryMs = 2_000;
+    public const long ReadyAfterMs = 30_000;
+    public const int Levels = 10;
+    public const int NearLevels = 5;
+    private const long ComputeEveryMs = 2_000;
+
+    private readonly object gate = new();
+    private readonly Queue<(long Ms, double[] Sizes, double BidNear, double AskNear)> samples = new();
+    private long? lastSampleMs;
+    private long? computedMs;
+    private BookUsual usual = new(double.NaN, double.NaN);
+
+    /// <summary>Takes a sample of the book, at most every 2 seconds. True when it did.</summary>
+    public bool Sample(long nowMs, IReadOnlyList<DepthLadder.Row> bids, IReadOnlyList<DepthLadder.Row> asks)
+    {
+        lock (this.gate)
+        {
+            if (this.lastSampleMs is long last && nowMs - last < SampleEveryMs)
+                return false;
+            if (bids.Count + asks.Count == 0)
+                return false;
+
+            this.lastSampleMs = nowMs;
+            var sizes = bids.Take(Levels).Concat(asks.Take(Levels)).Select(r => r.Shares).Where(s => s > 0).ToArray();
+            this.samples.Enqueue((nowMs, sizes, Near(bids), Near(asks)));
+            this.Prune(nowMs);
+            return true;
+        }
+    }
+
+    /// <summary>The usual sizes now; not Known until the samples span 30 seconds.</summary>
+    public BookUsual Usual(long nowMs)
+    {
+        lock (this.gate)
+        {
+            this.Prune(nowMs);
+            if (this.computedMs is long at && nowMs - at < ComputeEveryMs)
+                return this.usual;
+
+            this.computedMs = nowMs;
+            if (this.samples.Count == 0 || nowMs - this.samples.Peek().Ms < ReadyAfterMs)
+                return this.usual = new BookUsual(double.NaN, double.NaN);
+
+            // The average, not the median: two thirds of JEM's levels were a single round lot on 2026-12-01, so its median
+            // was 100 shares and anything bigger ran across the chart; and not the share-weighted median, which TPST's
+            // 80,000-share walls pulled to 15,300, leaving its ordinary 800s near invisible. Averages that day: JEM 689,
+            // TPST 3,421, MEDS 2,210, BIAF 1,094.
+            var levels = this.samples.SelectMany(s => s.Sizes).ToList();
+            var near = this.samples.SelectMany(s => new[] { s.BidNear, s.AskNear }).Where(n => n > 0).ToList();
+            return this.usual = new BookUsual(levels.Count > 0 ? levels.Average() : double.NaN, Median(near));
+        }
+    }
+
+    public void Clear()
+    {
+        lock (this.gate)
+        {
+            this.samples.Clear();
+            this.lastSampleMs = null;
+            this.computedMs = null;
+            this.usual = new BookUsual(double.NaN, double.NaN);
+        }
+    }
+
+    /// <summary>One side's total over its 5 nearest levels.</summary>
+    public static double Near(IReadOnlyList<DepthLadder.Row> rows) => rows.Take(NearLevels).Sum(r => r.Shares);
+
+    /// <summary>
+    /// A bar's length for so many shares: the usual level's length times how many usual levels it is, with no top, so a
+    /// wall five times the usual is five times as long (your choice: "there doesn't need to be a full, just a baseline").
+    /// </summary>
+    public static float Length(double shares, double usual, float usualLength) =>
+        shares > 0 && usual > 0 ? (float)(usualLength * shares / usual) : 0;
+
+    /// <summary>A bar's shade, 0 to 1: a quarter of the usual or less faintest, the usual about half, four times it or more solid.</summary>
+    public static double Shade(double shares, double usual) =>
+        shares > 0 && usual > 0 ? Math.Clamp((Math.Log2(shares / usual) + 2) / 4, 0, 1) : 0;
+
+    private static double Median(List<double> values)
+    {
+        if (values.Count == 0)
+            return double.NaN;
+
+        values.Sort();
+        int mid = values.Count / 2;
+        return values.Count % 2 == 1 ? values[mid] : (values[mid - 1] + values[mid]) / 2;
+    }
+
+    private void Prune(long nowMs)
+    {
+        while (this.samples.Count > 0 && nowMs - this.samples.Peek().Ms > WindowMs)
+            this.samples.Dequeue();
+    }
+}
+
 /// <param name="PerSecond">The pace: the faster of the two, NaN with neither or nothing traded.</param>
 /// <param name="LongPerSecond">The last 5 whole minutes' average from the bars, NaN without them.</param>
 /// <param name="ShortPerSecond">The last minute's from the tape, brought up to the market's, NaN without it.</param>

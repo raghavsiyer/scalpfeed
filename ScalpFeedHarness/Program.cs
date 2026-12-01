@@ -2632,6 +2632,26 @@ void RunDepthLadder()
         && !DepthLadder.IsMarker("NSDQ") && !DepthLadder.IsMarker(null), "the Res and LULD rows are marks, every venue isn't");
     Check(LuldBand.IsLabel(LuldBand.Label(true, true)) && DepthLadder.IsMarker(LuldBand.Label(false, false)), "the LULD labels the plugin sends are all known as marks");
 
+    // The stock's usual book (BookBaseline; your choice, 2026-12-01): bars against it, with no top.
+    var usualBook = new BookBaseline();
+    DepthLadder.Row[] Side(double price, double step, params double[] sizes) => sizes.Select((s, i) => new DepthLadder.Row(price + (i * step), s)).ToArray();
+    var normalBids = Side(2.50, -0.01, 1_000, 2_000, 3_000, 4_000, 5_000, 1_000, 1_000);
+    var normalAsks = Side(2.51, 0.01, 1_000, 2_000, 3_000, 4_000, 5_000);
+    Check(usualBook.Sample(0, normalBids, normalAsks) && !usualBook.Sample(1_000, normalBids, normalAsks) && !usualBook.Usual(1_000).Known,
+        "a sample every 2 seconds at most, and nothing usual until they span 30 seconds");
+    for (long ms = 2_000; ms <= 30_000; ms += 2_000)
+        usualBook.Sample(ms, normalBids, normalAsks);
+    var usualNow = usualBook.Usual(30_000);
+    Check(usualNow.Known && Math.Abs(usualNow.Level - (32_000.0 / 12)) < 1e-9 && usualNow.Near == 15_000,
+        $"30 seconds of the same book: a usual level is the average of the 12 sizes near the price, 2,667; a side's 5 nearest add up to 15,000 ({usualNow})");
+    Check(BookBaseline.Length(2_000, 2_000, 40) == 40 && BookBaseline.Length(10_000, 2_000, 40) == 200 && BookBaseline.Length(100_000, 2_000, 40) == 2_000 && BookBaseline.Length(0, 2_000, 40) == 0,
+        "a usual level is 40 px, five times it 200 px, fifty times it 2,000 px: no top");
+    Check(BookBaseline.Shade(500, 2_000) == 0 && BookBaseline.Shade(2_000, 2_000) == 0.5 && BookBaseline.Shade(8_000, 2_000) == 1 && BookBaseline.Shade(80_000, 2_000) == 1,
+        "shade: a quarter of usual faintest, usual halfway, four times it or more solid");
+    Check(BookBaseline.Near(normalBids) == 15_000 && BookBaseline.Near([]) == 0, "a side's 5 nearest, for the readout against usual");
+    usualBook.Clear();
+    Check(!usualBook.Usual(40_000).Known, "cleared for another stock");
+
     // The LULD bands for the chart (your request, 2026-12-01), from those marker rows.
     var bands = DepthLadder.Luld([(2.56, "NSDQ"), (2.31, LuldBand.Label(false, true)), (2.81, LuldBand.Label(true, false)), (2.20, "Res")]);
     Check(bands.Down == 2.31 && !bands.DownRough && bands.Up == 2.81 && bands.UpRough, $"both bands found, the upper one an estimate ({bands})");

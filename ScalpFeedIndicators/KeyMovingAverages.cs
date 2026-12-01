@@ -230,19 +230,26 @@ public sealed class KeyMovingAverages : Indicator
     [InputParameter("Depth ladder (while this stock's Market Depth is open)", 130)]
     public bool ShowDepthLadder = true;
 
-    // Time to clear by default (your choice, 2026-11-30, after the largest size on either side, the last minute's volume,
-    // the price tier and 1% of the float the same day): seconds of the stock's current trading to eat through a level, on
-    // a log scale; the float scale until there's a pace. A new name each time, so a workspace that saved an earlier
-    // default doesn't keep it.
-    [InputParameter("Depth ladder colour by", 131, variants: new object[]
+    // The stock's usual book by default (your choice, 2026-12-01: "there doesn't need to be a full, just a baseline"):
+    // a usual-sized level at a set length, others in proportion with no top; by time to clear until it's known. Before
+    // that the same day, time to clear, after the largest size on either side, the last minute's volume, the price tier
+    // and 1% of the float on 11-30. A new name each time, so a workspace that saved an earlier default doesn't keep it.
+    [InputParameter("Depth ladder bars by", 131, variants: new object[]
     {
+        "Its usual book (no top)", DepthLadderBaseline,
         "Seconds of trading to clear it", DepthLadderTimeToClear,
         "A share of the stock's float", DepthLadderFloat,
         "A size for the stock's price tier", DepthLadderTiers,
         "The last minute's traded volume", DepthLadderMinuteVolume,
         "The largest size on either side", DepthLadderLargest,
     })]
-    public int DepthLadderColours = DepthLadderTimeToClear;
+    public int DepthLadderColours = DepthLadderBaseline;
+
+    [InputParameter("Depth ladder: a usual-sized level is (pixels)", 152, 5, 400, 5, 0)]
+    public int DepthLadderUsualLength = 40;
+
+    [InputParameter("Depth ladder: bids and asks against usual (top right)", 153)]
+    public bool DepthLadderBookReadout = true;
 
     // 5 seconds (your choice, 2026-12-01, after 30 and then 10 on 11-30): half a 10-second bar of all trading. A new name
     // each time, so a workspace that saved an earlier default doesn't keep it.
@@ -405,6 +412,7 @@ public sealed class KeyMovingAverages : Indicator
     private const int DepthLadderMinuteVolume = ScalpFeedIndicators.DepthLadderScale.MinuteVolume;
     private const int DepthLadderFloat = ScalpFeedIndicators.DepthLadderScale.Float;
     private const int DepthLadderTimeToClear = ScalpFeedIndicators.DepthLadderScale.TimeToClear;
+    private const int DepthLadderBaseline = ScalpFeedIndicators.DepthLadderScale.Baseline;
 
     private const int FixedRangeNumberOfRows = 0;
     private const int FixedRangeTicksPerRow = 1;
@@ -606,7 +614,9 @@ public sealed class KeyMovingAverages : Indicator
                 this.DepthLadderAbsorbing,
                 this.DepthLadderAbsorbed,
                 this.DepthLadderLuld,
-                this.DepthLadderLuldColour));
+                this.DepthLadderLuldColour,
+                Math.Max(5, this.DepthLadderUsualLength),
+                this.DepthLadderBookReadout));
             shown.Add("depth ladder");
         }
 
