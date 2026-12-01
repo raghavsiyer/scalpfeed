@@ -531,10 +531,10 @@ internal sealed class TastytradeMarketVendor : Vendor, IFeedSink
     }
 
     // Numbered as Quantower numbers its own Symbol Info groups ("#10.General", "#20.Trading info"), to come before them
-    // (your request, 2026-12-01): Today first, then Float, then Company.
-    private const string TodayGroup = "#01.Today";
-    private const string FloatGroup = "#02.Float";
-    private const string CompanyGroup = "#03.Company";
+    // (your request, 2026-12-01): Company first (your request, the same day, after Today first), then Today, then Float.
+    private const string CompanyGroup = "#01.Company";
+    private const string TodayGroup = "#02.Today";
+    private const string FloatGroup = "#03.Float";
 
     private static AdditionalInfoItem FloatItem(string id, string name, string value, int sortIndex, string group = FloatGroup) => new()
     {
