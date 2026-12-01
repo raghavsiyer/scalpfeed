@@ -2500,6 +2500,14 @@ void RunSearchFilter()
     Check(SearchFilter.Shows("BNAI", common, "bna") && SearchFilter.Shows("BNAV", "Amplify Fairlead Tactical Bitcoin ETF", "BNA") && !SearchFilter.Shows("ABNA", "x", "BNA"),
         "tickers that start with what's typed match, in any case; one with it in the middle doesn't");
     Check(SearchFilter.Shows("BRK/B", "Berkshire Hathaway Inc. Class B", "BRK.B") && !SearchFilter.Shows("BNAI", common, "  "), "BRK.B finds BRK/B; blank finds nothing");
+
+    // The typed ticker alone when it's there (your request, 2026-12-01), so Enter opens it.
+    string[] abt = ["ABT", "ABTC", "ABTS", "ABTX"];
+    Check(SearchFilter.Exact(abt, s => s, "abtc").SequenceEqual(["ABTC"]) && SearchFilter.Exact(abt, s => s, " ABT ").SequenceEqual(["ABT"]),
+        "typing a ticker that's there brings it alone, whatever the case or spaces");
+    Check(SearchFilter.Exact(abt, s => s, "AB").SequenceEqual(abt) && SearchFilter.Exact(Array.Empty<string>(), s => s, "AB").Count == 0,
+        "typing only the start of one keeps them all, to pick from");
+    Check(SearchFilter.Exact(["BRK/A", "BRK/B"], s => s, "brk.b").SequenceEqual(["BRK/B"]), "BRK.B brings BRK/B alone");
 }
 
 // The stocks opened in a chart, added to the end of IBKR Top Gainers: the current one always, earlier ones over the volume.

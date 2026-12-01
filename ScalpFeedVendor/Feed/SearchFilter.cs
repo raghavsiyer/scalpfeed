@@ -19,5 +19,17 @@ internal static class SearchFilter
     public static bool IsWarrant(string description) =>
         description != null && description.Contains("warrant", StringComparison.OrdinalIgnoreCase);
 
+    /// <summary>
+    /// Only the ticker typed, when one matches it exactly (your request, 2026-12-01): with several hits and none picked,
+    /// Quantower's search box does nothing on Enter, so typing ABTC and pressing Enter didn't open ABTC while ABTCW and
+    /// the like were listed too. With no exact match, every hit stays, to pick from.
+    /// </summary>
+    public static List<T> Exact<T>(IReadOnlyList<T> hits, Func<T, string> symbolOf, string typed)
+    {
+        string text = Normal(typed);
+        var exact = hits.Where(h => Normal(symbolOf(h)) == text).ToList();
+        return exact.Count > 0 ? exact : hits.ToList();
+    }
+
     private static string Normal(string text) => (text ?? string.Empty).Trim().ToUpperInvariant().Replace('.', '/');
 }

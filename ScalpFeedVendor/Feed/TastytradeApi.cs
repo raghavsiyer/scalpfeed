@@ -146,7 +146,8 @@ internal sealed class TastytradeApi : IDisposable
                 hits.Add(new SearchHit(symbol, description));
         }
 
-        return hits;
+        // The ticker typed alone when it's there, so Enter opens it (SearchFilter.Exact).
+        return SearchFilter.Exact(hits, h => h.Symbol, filter);
     }
 
     /// <summary>Raw response for one path, for diagnostics in the test harness.</summary>
