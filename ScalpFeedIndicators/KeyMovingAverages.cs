@@ -231,12 +231,13 @@ public sealed class KeyMovingAverages : Indicator
     public bool ShowDepthLadder = true;
 
     // The stock's usual book by default (your choice, 2026-12-01: "there doesn't need to be a full, just a baseline"):
-    // a usual-sized level at a set length, others in proportion with no top; by time to clear until it's known. Before
+    // a level the size of the book's median now at a set length (your choice the same day, over the usual average of the
+    // last 30 minutes), others in proportion with no top. Before
     // that the same day, time to clear, after the largest size on either side, the last minute's volume, the price tier
     // and 1% of the float on 11-30. A new name each time, so a workspace that saved an earlier default doesn't keep it.
     [InputParameter("Depth ladder bars by", 131, variants: new object[]
     {
-        "Its usual book (no top)", DepthLadderBaseline,
+        "The book's median level now (no top)", DepthLadderBaseline,
         "Seconds of trading to clear it", DepthLadderTimeToClear,
         "A share of the stock's float", DepthLadderFloat,
         "A size for the stock's price tier", DepthLadderTiers,
@@ -245,7 +246,7 @@ public sealed class KeyMovingAverages : Indicator
     })]
     public int DepthLadderColours = DepthLadderBaseline;
 
-    [InputParameter("Depth ladder: a usual-sized level is (pixels)", 152, 5, 400, 5, 0)]
+    [InputParameter("Depth ladder: a median-sized level is (pixels)", 152, 5, 400, 5, 0)]
     public int DepthLadderUsualLength = 40;
 
     [InputParameter("Depth ladder: bids and asks against usual (top right)", 153)]

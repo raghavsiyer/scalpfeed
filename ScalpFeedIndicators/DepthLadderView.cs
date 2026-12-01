@@ -258,12 +258,14 @@ internal sealed class DepthLadderView(Indicator owner)
             var luld = DepthLadder.Luld((book.Bids ?? []).Concat(book.Asks ?? []).Select(i => (i.Price, i.MMID)));
             double minuteShares = this.minute.PerMinute(Environment.TickCount64);
 
-            // The stock's usual book (BookBaseline): with that scale, bars go by it once it's known, by time to clear before.
+            // With that scale, bars go by the book's median level right now (your choice, 2026-12-01, over its usual average
+            // of the last 30 minutes, earlier the same day). The usual book (BookBaseline) is still kept, for the readout.
             long tick = Environment.TickCount64;
             this.usualBook.Sample(tick, bids, asks);
             var usual = this.usualBook.Usual(tick);
-            bool byBook = settings.Scale == DepthLadderScale.Baseline && usual.Known;
-            bool byTime = settings.Scale == DepthLadderScale.TimeToClear || (settings.Scale == DepthLadderScale.Baseline && !usual.Known);
+            double median = DepthLadder.MedianLevel(bids, asks);
+            bool byBook = settings.Scale == DepthLadderScale.Baseline && median > 0;
+            bool byTime = settings.Scale == DepthLadderScale.TimeToClear || (settings.Scale == DepthLadderScale.Baseline && !byBook);
             var pace = byTime ? this.pace.Read(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), minuteShares) : default;
             bool timed = byTime && pace.PerSecond > 0;
 
@@ -272,7 +274,7 @@ internal sealed class DepthLadderView(Indicator owner)
             var floatFacts = floatScale ? FloatCacheFile.Get(stock.Name) : null;
             double byFloat = floatFacts is { Known: true, Doubtful: false } ? DepthLadder.FullAtFloat(floatFacts.Float, settings.FloatShare) : double.NaN;
             double faintAt = timed ? pace.PerSecond * settings.FaintSeconds : double.NaN;
-            double fullAt = byBook ? usual.Level * 4
+            double fullAt = byBook ? median * 4
                 : timed ? pace.PerSecond * settings.FullSeconds
                 : floatScale && byFloat > 0 ? byFloat
                 : settings.Scale switch
@@ -292,20 +294,20 @@ internal sealed class DepthLadderView(Indicator owner)
             LadderRecorder.Book(stock.Name, this, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
                 () => FormattableString.Invariant($"{pace.PerSecond:0},{pace.LongPerSecond:0},{pace.ShortPerSecond:0},{pace.Scale:0.###},") + $"{Side(bids)},{Side(asks)}");
 
-            // A bar's length in pixels and its shade, 0 to 1. By the usual book: the usual level's length times how many
-            // usual levels it is, with no top. Otherwise the ladder's width times how strong it is.
+            // A bar's length in pixels and its shade, 0 to 1. By the book: the median level's length times how many median
+            // levels it is, with no top. Otherwise the ladder's width times how strong it is.
             Func<double, double> strength = timed
                 ? shares => DepthLadder.LogStrength(shares, faintAt, fullAt)
                 : shares => DepthLadder.Strength(shares, fullAt);
             Func<double, float> lengthOf = byBook
-                ? shares => BookBaseline.Length(shares, usual.Level, settings.UsualLength)
+                ? shares => BookBaseline.Length(shares, median, settings.UsualLength)
                 : shares => (float)(settings.Width * strength(shares));
-            Func<double, double> shadeOf = byBook ? shares => BookBaseline.Shade(shares, usual.Level) : strength;
+            Func<double, double> shadeOf = byBook ? shares => BookBaseline.Shade(shares, median) : strength;
 
             // What each level has done lately: settled size, pulls, absorption. A pull or absorption worth marking is at
-            // least a usual level, a second of trading, or a tenth of full colour on the other scales.
+            // least four median levels (where a bar turns solid), a second of trading, or a tenth of full colour on the other scales.
             double scale = timed && pace.Scale > 0 ? pace.Scale : 1;
-            double least = byBook ? usual.Level : timed ? faintAt : fullAt / 10;
+            double least = byBook ? median * 4 : timed ? faintAt : fullAt / 10;
             this.watch.Book(tick, bids, asks, scale, least);
             var marks = new Marks(this.watch, tick, scale, least);
 
@@ -340,10 +342,9 @@ internal sealed class DepthLadderView(Indicator owner)
                     + (floatFacts == null ? "not fetched yet" : floatFacts.Doubtful ? "likely out of date" : "unknown");
             string why = settings.Scale switch
             {
-                DepthLadderScale.Baseline when byBook => $"bars by its usual book: a usual level {usual.Level:#,0} shares at {settings.UsualLength:0} px, no top; "
-                    + $"a side's usual 5 nearest {usual.Near:#,0}",
-                DepthLadderScale.Baseline when timed => "its usual book not known yet (30 s of samples), so by time to clear meanwhile",
-                DepthLadderScale.Baseline => $"its usual book not known yet, and no pace, so {floatWhy}",
+                DepthLadderScale.Baseline when byBook => $"bars by the book's median level now, {median:#,0} shares at {settings.UsualLength:0} px, no top"
+                    + (usual.Known ? $"; a side's usual 5 nearest {usual.Near:#,0}" : ""),
+                                DepthLadderScale.Baseline => $"no levels in the book, so {floatWhy}",
                 DepthLadderScale.TimeToClear when timed => $"{settings.FullSeconds:0.#} s of trading at {pace.PerSecond:#,0} shares/s, faintest at "
                     + $"{faintAt:#,0} ({settings.FaintSeconds:0.#} s), on a log scale; the pace is the faster of the last 5 min's "
                     + (double.IsNaN(pace.LongPerSecond) ? "(bars not in yet)" : $"{pace.LongPerSecond * 60:#,0}/min from IBKR's bars")

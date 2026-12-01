@@ -173,6 +173,20 @@ internal static class DepthLadder
         return Labelled(big.Select(i => ys[i]).ToList(), labelHeight, top, bottom).Select(j => big[j]).ToList();
     }
 
+    /// <summary>
+    /// The median size of the book's price levels right now, both sides (your choice, 2026-12-01), that the ladder's bars
+    /// are measured against; NaN with none.
+    /// </summary>
+    public static double MedianLevel(IReadOnlyList<Row> bids, IReadOnlyList<Row> asks)
+    {
+        var sizes = bids.Concat(asks).Select(r => r.Shares).Where(s => s > 0).OrderBy(s => s).ToList();
+        if (sizes.Count == 0)
+            return double.NaN;
+
+        int mid = sizes.Count / 2;
+        return sizes.Count % 2 == 1 ? sizes[mid] : (sizes[mid - 1] + sizes[mid]) / 2;
+    }
+
     /// <summary>A row's size as the Market Depth panel reads it: whole hundreds, at least 1.</summary>
     public static double Hundreds(double shares) => Math.Max(1, Math.Floor(shares / SharesPerUnit));
 }

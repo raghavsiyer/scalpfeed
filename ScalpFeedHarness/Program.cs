@@ -2652,6 +2652,11 @@ void RunDepthLadder()
     usualBook.Clear();
     Check(!usualBook.Usual(40_000).Known, "cleared for another stock");
 
+    // The book's median level now, that the bars go by (your choice, 2026-12-01).
+    Check(DepthLadder.MedianLevel([new(2.50, 100), new(2.49, 100), new(2.48, 5_000)], [new(2.51, 100), new(2.52, 1_000)]) == 100
+          && DepthLadder.MedianLevel([new(2.50, 100), new(2.49, 300)], [new(2.51, 500), new(2.52, 900)]) == 400 && double.IsNaN(DepthLadder.MedianLevel([], [])),
+        "the median of every level both sides: the middle one, or the middle two's average; none with an empty book");
+
     // The LULD bands for the chart (your request, 2026-12-01), from those marker rows.
     var bands = DepthLadder.Luld([(2.56, "NSDQ"), (2.31, LuldBand.Label(false, true)), (2.81, LuldBand.Label(true, false)), (2.20, "Res")]);
     Check(bands.Down == 2.31 && !bands.DownRough && bands.Up == 2.81 && bands.UpRough, $"both bands found, the upper one an estimate ({bands})");
