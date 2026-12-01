@@ -61,6 +61,13 @@ internal abstract class MassiveSource : IDisposable
     /// <summary>Fetches and keeps it, and sets FetchedUtc. Says why when it couldn't; null when it did.</summary>
     protected abstract Task<string> FetchAsync(Func<string, Task<(JsonNode Answer, string Problem)>> get, DateTime now);
 
+    /// <summary>
+    /// When what's in the file was fetched, for a file another program also fetches into (momo-algo writes
+    /// split-cache.json the same way, with the same key): looked at before asking, so neither asks for what the other
+    /// already has. FetchedUtc for a file only ScalpFeed writes.
+    /// </summary>
+    protected virtual DateTime FetchedOnDiskUtc() => this.FetchedUtc;
+
     /// <summary>For the end of a constructor. The harness passes Timeout.InfiniteTimeSpan and calls CheckAsync itself.</summary>
     protected void Start(TimeSpan? checkEvery)
     {
@@ -79,6 +86,12 @@ internal abstract class MassiveSource : IDisposable
 
         try
         {
+            var onDisk = this.FetchedOnDiskUtc();
+            if (onDisk > this.FetchedUtc)
+                this.FetchedUtc = onDisk;
+            if (now - this.FetchedUtc < Keep)
+                return;
+
             string key = this.readKey();
             if (string.IsNullOrWhiteSpace(key))
             {

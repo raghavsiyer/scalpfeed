@@ -833,6 +833,20 @@ async Task RunSplits(string mode)
         Check(asked.Count == 8 && ReverseSplits.Read(path).Stocks.Count == 400, "a refused key, a rate limit, an error, a redirect or a page that isn't data leaves the file alone");
     }
 
+    // momo-algo fetches the same list with the same key into the same file (its market_data/shared_events.py).
+    answer = (200, Market(300));
+    now = now.AddHours(7);
+    using (var source = new SplitSource(path, Send, () => key, () => now, Timeout.InfiniteTimeSpan))
+    {
+        int before = asked.Count;
+        ReverseSplits.FromAnswer(JsonNode.Parse(Market(250)), new DateTimeOffset(now.AddHours(-1)).ToUnixTimeMilliseconds()).Write(path);
+        await source.CheckAsync();
+        Check(asked.Count == before && ReverseSplits.Read(path).Stocks.Count == 250, "a list the bot fetched since this one started stands: nothing is sent");
+        now = now.AddHours(5.5);
+        await source.CheckAsync();
+        Check(asked.Count == before + 1 && ReverseSplits.Read(path).Stocks.Count == 300, "and is fetched again once it's 6 hours old");
+    }
+
     Check(!File.ReadAllText(Log.FilePath).Contains("mv-test-key-123"), "the key is never in the log");
     Directory.Delete(dir, true);
 }

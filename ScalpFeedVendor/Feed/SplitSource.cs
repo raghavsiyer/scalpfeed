@@ -24,6 +24,9 @@ internal sealed class SplitSource : MassiveSource
         this.Start(checkEvery);
     }
 
+    protected override DateTime FetchedOnDiskUtc() =>
+        DateTimeOffset.FromUnixTimeMilliseconds(ReverseSplits.Read(this.cachePath).FetchedMs).UtcDateTime;
+
     protected override async Task<string> FetchAsync(Func<string, Task<(JsonNode Answer, string Problem)>> get, DateTime now)
     {
         var (answer, problem) = await get(Endpoint).ConfigureAwait(false);
