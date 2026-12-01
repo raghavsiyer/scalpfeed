@@ -9,8 +9,10 @@ namespace ScalpFeedIndicators;
 /// level, so one step is about two sides' depth. On the ladder recordings that day (mostly JEM), its 5% most extreme
 /// were past +5.75 and -8.30, and the first time it went past +5.75 the price was higher 10 seconds on 28 times in 39,
 /// but by 30 seconds no more often than not; on its own, over all seconds, it said little about what came next, as
-/// it mostly follows the price. Read from the book as the ladder paints it, as the recordings were. Nothing here needs
-/// Quantower. Locks for itself.
+/// it mostly follows the price. Read from the book as the ladder paints it, as the recordings were. Strong is past the
+/// stock's own 5% most extreme readings over the last 30 minutes (your choice, 2026-12-01), as each stock's spread
+/// differs: on the recordings, its top 5% ran from +1.2 (TRUG) to +6.6 (JEM). Nothing here needs Quantower. Locks for
+/// itself.
 /// </summary>
 internal sealed class DepthOfi
 {
@@ -19,9 +21,27 @@ internal sealed class DepthOfi
     public const long DepthWindowMs = 30 * 60_000;
     public const long DepthEveryMs = 1_000;
 
-    /// <summary>The 5% most extreme either way on the recordings, 2026-12-01.</summary>
+    /// <summary>
+    /// Strong until the stock has its own (MarksFrom): the 5% most extreme either way over all the recordings, 2026-12-01,
+    /// mostly JEM.
+    /// </summary>
     public const double BuyMark = 5.75;
     public const double SellMark = -8.30;
+
+    /// <summary>The stock's own readings, one a second, over this long, give its marks: its 5% most extreme either way.</summary>
+    public const long MarksWindowMs = 30 * 60_000;
+    public const long ReadingEveryMs = 1_000;
+    public const double MarksShare = 0.05;
+
+    /// <summary>Its own marks from 5 minutes of readings; the recordings' until then.</summary>
+    public const int MarksFrom = 300;
+
+    /// <summary>
+    /// At least this far either way to be strong, half a step of the whole book, so a stock whose book barely moves
+    /// doesn't light up on next to nothing.
+    /// </summary>
+    public const double LeastMark = 1.0;
+    private const long MarksEveryMs = 5_000;
 
     /// <summary>A side has at least this many levels for a book to count, as on the recordings.</summary>
     public const int LeastLevels = 5;
@@ -35,6 +55,10 @@ internal sealed class DepthOfi
     private double depthSum;
     private long? lastDepthMs;
     private long? firstMs;
+    private readonly Queue<(long Ms, double Value)> readings = new();
+    private long? lastReadingMs;
+    private long? marksAtMs;
+    private DepthOfiMarks marks = new(BuyMark, SellMark, false);
 
     /// <summary>
     /// One book to the next, level by level by rank over the 10 best a side (or as many as both have): a bid level up in
@@ -93,6 +117,18 @@ internal sealed class DepthOfi
             }
 
             this.Prune(ms);
+            if (this.lastReadingMs is not long read || ms - read >= ReadingEveryMs)
+            {
+                double value = this.Value(ms);
+                if (!double.IsNaN(value))
+                {
+                    this.lastReadingMs = ms;
+                    this.readings.Enqueue((ms, value));
+                }
+            }
+
+            while (this.readings.Count > 0 && ms - this.readings.Peek().Ms >= MarksWindowMs)
+                this.readings.Dequeue();
         }
     }
 
@@ -102,12 +138,35 @@ internal sealed class DepthOfi
         lock (this.gate)
         {
             this.Prune(ms);
-            if (this.firstMs is not long first || ms - first < WindowMs || this.depths.Count == 0)
-                return double.NaN;
-
-            double depth = this.depthSum / this.depths.Count;
-            return depth > 0 ? this.flowSum / depth : double.NaN;
+            return this.Value(ms);
         }
+    }
+
+    /// <summary>What's strong for this stock now: its own marks once it has MarksFrom readings, the recordings' until then.</summary>
+    public DepthOfiMarks Marks(long ms)
+    {
+        lock (this.gate)
+        {
+            if (this.marksAtMs is long at && ms - at < MarksEveryMs && ms >= at)
+                return this.marks;
+
+            this.marksAtMs = ms;
+            return this.marks = this.readings.Count < MarksFrom
+                ? new DepthOfiMarks(BuyMark, SellMark, false)
+                : MarksOf(this.readings.Select(r => r.Value).ToList());
+        }
+    }
+
+    /// <summary>The 5% most extreme of a stock's readings either way, at least LeastMark out.</summary>
+    public static DepthOfiMarks MarksOf(List<double> values)
+    {
+        if (values.Count == 0)
+            return new DepthOfiMarks(BuyMark, SellMark, false);
+
+        values.Sort();
+        double low = values[(int)(MarksShare * (values.Count - 1))];
+        double high = values[(int)((1 - MarksShare) * (values.Count - 1))];
+        return new DepthOfiMarks(Math.Max(high, LeastMark), Math.Min(low, -LeastMark), true);
     }
 
     public void Clear()
@@ -119,7 +178,19 @@ internal sealed class DepthOfi
             this.lastBids = this.lastAsks = null;
             this.flowSum = this.depthSum = 0;
             this.lastDepthMs = this.firstMs = null;
+            this.readings.Clear();
+            this.lastReadingMs = this.marksAtMs = null;
+            this.marks = new DepthOfiMarks(BuyMark, SellMark, false);
         }
+    }
+
+    private double Value(long ms)
+    {
+        if (this.firstMs is not long first || ms - first < WindowMs || this.depths.Count == 0)
+            return double.NaN;
+
+        double depth = this.depthSum / this.depths.Count;
+        return depth > 0 ? this.flowSum / depth : double.NaN;
     }
 
     private void Prune(long ms)
@@ -132,3 +203,6 @@ internal sealed class DepthOfi
             this.flowSum = 0;
     }
 }
+
+/// <summary>What's strong depth OFI: Buy and over, Sell and under; Own once they're the stock's own (DepthOfi.Marks).</summary>
+internal readonly record struct DepthOfiMarks(double Buy, double Sell, bool Own);

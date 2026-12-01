@@ -376,7 +376,9 @@ internal sealed class DepthLadderView(Indicator owner)
 
                     if (settings.Ofi)
                     {
-                        this.DrawMeasure(graphics, area, y, "Depth OFI", this.depthOfi.Read(tick), "+0.0;-0.0;0.0", DepthOfi.BuyMark, DepthOfi.SellMark, settings);
+                        // Strong past the stock's own 5% most extreme (your choice, 2026-12-01; DepthOfi.Marks).
+                        var ofiMarks = this.depthOfi.Marks(tick);
+                        this.DrawMeasure(graphics, area, y, "Depth OFI", this.depthOfi.Read(tick), "+0.0;-0.0;0.0", ofiMarks.Buy, ofiMarks.Sell, settings);
                         y += line;
                     }
 

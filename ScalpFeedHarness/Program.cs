@@ -2770,6 +2770,18 @@ void RunDepthLadder()
     depthOfi.Clear();
     Check(double.IsNaN(depthOfi.Read(60_000)), "cleared for another stock");
 
+    // Strong is past the stock's own 5% most extreme (your choice, 2026-12-01).
+    var spread = DepthOfi.MarksOf(Enumerable.Range(-100, 201).Select(i => (double)i).ToList());
+    Check(spread is { Buy: 90, Sell: -90, Own: true }, $"readings from -100 to +100: strong past +90 and -90, their 5% most extreme ({spread})");
+    Check(DepthOfi.MarksOf(Enumerable.Repeat(0.0, 400).ToList()) is { Buy: 1, Sell: -1 }, "a book that never moves: strong from +1 and -1, not on nothing");
+    var ownMarks = new DepthOfi();
+    for (long ms = 0; ms <= 200_000; ms += 1_000)
+        ownMarks.Book(ms, ofiBids, ofiAsks);
+    Check(ownMarks.Marks(200_000) is { Own: false, Buy: DepthOfi.BuyMark, Sell: DepthOfi.SellMark }, "under 5 minutes of readings: the recordings' marks");
+    for (long ms = 201_000; ms <= 400_000; ms += 1_000)
+        ownMarks.Book(ms, ofiBids, ofiAsks);
+    Check(ownMarks.Marks(400_000) is { Own: true, Buy: 1, Sell: -1 }, "then its own, a still book's being the least, +1 and -1");
+
     // Logarithmic lengths with no top (your choice, 2026-12-01): the median at 20 px, each doubling another 20.
     Check(DepthLadder.LogLength(100, 100, 20) == 20 && DepthLadder.LogLength(200, 100, 20) == 40 && DepthLadder.LogLength(800, 100, 20) == 80
           && Math.Abs(DepthLadder.LogLength(10_000, 100, 20) - (20 * (1 + Math.Log2(100)))) < 1e-3 && DepthLadder.LogLength(40, 100, 20) == 0,

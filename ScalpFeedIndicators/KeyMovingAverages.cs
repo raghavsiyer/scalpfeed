@@ -269,8 +269,8 @@ public sealed class KeyMovingAverages : Indicator
     [InputParameter("Depth ladder: net acceleration weighs prints by aggression", 157)]
     public bool DepthLadderFlowByAggression = true;
 
-    // The book's depth OFI over the last 10 seconds under the readout (your request, 2026-12-01), marked past its 5% most
-    // extreme on the ladder recordings that day (DepthOfi).
+    // The book's depth OFI over the last 10 seconds under the readout (your request, 2026-12-01), marked past the stock's
+    // own 5% most extreme over the last 30 minutes (the same day; DepthOfi).
     [InputParameter("Depth ladder: depth OFI, last 10 s (under the readout)", 158)]
     public bool DepthLadderOfi = true;
 
