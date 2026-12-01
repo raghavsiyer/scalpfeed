@@ -2632,6 +2632,12 @@ void RunDepthLadder()
         && !DepthLadder.IsMarker("NSDQ") && !DepthLadder.IsMarker(null), "the Res and LULD rows are marks, every venue isn't");
     Check(LuldBand.IsLabel(LuldBand.Label(true, true)) && DepthLadder.IsMarker(LuldBand.Label(false, false)), "the LULD labels the plugin sends are all known as marks");
 
+    // The LULD bands for the chart (your request, 2026-12-01), from those marker rows.
+    var bands = DepthLadder.Luld([(2.56, "NSDQ"), (2.31, LuldBand.Label(false, true)), (2.81, LuldBand.Label(true, false)), (2.20, "Res")]);
+    Check(bands.Down == 2.31 && !bands.DownRough && bands.Up == 2.81 && bands.UpRough, $"both bands found, the upper one an estimate ({bands})");
+    var none = DepthLadder.Luld([(2.56, "NSDQ"), (0, LuldBand.Label(true, true)), (2.4, null)]);
+    Check(double.IsNaN(none.Up) && double.IsNaN(none.Down), "no marker rows (or one with no price): no bands");
+
     // Sizes as the plugin sends them: hundreds. Two venues at 2.56 add up.
     var bids = DepthLadder.ByPrice([(2.56, 12, "NSDQ"), (2.57, 3, "ARCA"), (2.56, 8, "EDGX"), (2.20, 999_999, "Res"), (2.31, 1, "Limit Down"), (2.55, 0, "IEX")], bids: true);
     Check(bids.Count == 2 && bids[0] == new DepthLadder.Row(2.57, 300) && bids[1] == new DepthLadder.Row(2.56, 2000),

@@ -20,6 +20,30 @@ internal static class DepthLadder
 
     public static bool IsMarker(string venue) => venue != null && Array.IndexOf(Markers, venue) >= 0;
 
+    /// <param name="UpRough">The upper band is an estimate, picked up mid-session ("Limit Up ~").</param>
+    public readonly record struct LuldBands(double Up, bool UpRough, double Down, bool DownRough);
+
+    /// <summary>
+    /// The LULD bands in a book, from the marker rows the plugin puts there (LuldBand.Label: "Limit Up", "Limit Down",
+    /// with " ~" when estimated), for the chart (your request, 2026-12-01). NaN for a band the book hasn't got.
+    /// </summary>
+    public static LuldBands Luld(IEnumerable<(double Price, string Venue)> rows)
+    {
+        double up = double.NaN, down = double.NaN;
+        bool upRough = false, downRough = false;
+        foreach (var (price, venue) in rows)
+        {
+            if (!(price > 0) || venue == null)
+                continue;
+            if (venue.StartsWith("Limit Up", StringComparison.Ordinal))
+                (up, upRough) = (price, venue.EndsWith('~'));
+            else if (venue.StartsWith("Limit Down", StringComparison.Ordinal))
+                (down, downRough) = (price, venue.EndsWith('~'));
+        }
+
+        return new LuldBands(up, upRough, down, downRough);
+    }
+
     /// <summary>One side's rows summed by price in shares, best price first, with marker and empty rows left out.</summary>
     public static List<Row> ByPrice(IEnumerable<(double Price, double Size, string Venue)> rows, bool bids)
     {

@@ -19,7 +19,7 @@ namespace ScalpFeedIndicators;
 /// <param name="Absorbing">Mark a level that's had at least half its size trade there and is still there.</param>
 internal sealed record DepthLadderLook(int Width, int Scale, (double Below, double Shares)[] Tiers, double VolumeMultiple, double FloatShare,
     double FaintSeconds, double FullSeconds, Color Bid, Color Ask, bool Sizes, double LeastSize,
-    double SettleSeconds, bool Pulls, Color Pulled, bool Absorbing, Color Absorbed);
+    double SettleSeconds, bool Pulls, Color Pulled, bool Absorbing, Color Absorbed, bool Luld, Color LuldColour);
 
 /// <summary>The depth ladder's colour scales, as Key Moving Averages' setting stores them.</summary>
 internal static class DepthLadderScale
@@ -70,6 +70,7 @@ internal sealed class DepthLadderView(Indicator owner)
     private const float MinRowHeight = 2;
 
     private readonly Font font = new("Segoe UI", 7.5f);
+    private readonly Font bold = new("Segoe UI", 8f, FontStyle.Bold);
     private Symbol symbol;
     private DepthLadderLook look;
     private System.Threading.Timer timer;
@@ -251,6 +252,7 @@ internal sealed class DepthLadderView(Indicator owner)
 
             var bids = DepthLadder.ByPrice((book.Bids ?? []).Select(i => (i.Price, i.Size, i.MMID)), bids: true);
             var asks = DepthLadder.ByPrice((book.Asks ?? []).Select(i => (i.Price, i.Size, i.MMID)), bids: false);
+            var luld = DepthLadder.Luld((book.Bids ?? []).Concat(book.Asks ?? []).Select(i => (i.Price, i.MMID)));
             double minuteShares = this.minute.PerMinute(Environment.TickCount64);
             bool byTime = settings.Scale == DepthLadderScale.TimeToClear;
             var pace = byTime ? this.pace.Read(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), minuteShares) : default;
@@ -270,7 +272,10 @@ internal sealed class DepthLadderView(Indicator owner)
                     _ => DepthLadder.FullAt(bids, asks, byTier: false, settings.Tiers),
                 };
             if (double.IsNaN(fullAt))
+            {
+                this.DrawLuld(graphics, window.CoordinatesConverter, window.ClientRectangle, luld, stock, settings);
                 return;
+            }
 
             // For the diagnostic, while it's on (LadderRecorder).
             static string Side(List<DepthLadder.Row> rows) => string.Join(";", rows.Take(15).Select(r => FormattableString.Invariant($"{r.Price}:{r.Shares}")));
@@ -310,6 +315,8 @@ internal sealed class DepthLadderView(Indicator owner)
             {
                 graphics.Restore(state);
             }
+
+            this.DrawLuld(graphics, converter, area, luld, stock, settings);
 
             string floatWhy = byFloat > 0 ? $"{settings.FloatShare * 100:0.##}% of the float, {floatFacts.Float:#,0}"
                 : $"the price tier for {DepthLadder.TierPrice(bids, asks)}, as the float is "
@@ -438,6 +445,50 @@ internal sealed class DepthLadderView(Indicator owner)
             using var brush = new SolidBrush(Color.FromArgb(alpha, settings.Pulled));
             var measured = graphics.MeasureString(pulled, this.font);
             graphics.DrawString(pulled, this.font, brush, right - width - measured.Width - 2, y - (measured.Height / 2));
+        }
+    }
+
+    /// <summary>
+    /// The LULD bands from the book (your request, 2026-12-01): a dashed line across the chart at each, with its price at
+    /// the right edge, "LU 4.62" above the upper line and "LD 3.78" under the lower, "~" when the plugin estimated the
+    /// band. A band off the chart keeps its price at that edge, with an arrow, so it's always in view.
+    /// </summary>
+    private void DrawLuld(Graphics graphics, IChartWindowCoordinatesConverter converter, Rectangle area, DepthLadder.LuldBands luld, Symbol stock, DepthLadderLook settings)
+    {
+        if (!settings.Luld || (double.IsNaN(luld.Up) && double.IsNaN(luld.Down)))
+            return;
+
+        var state = graphics.Save();
+        try
+        {
+            graphics.SetClip(area);
+            graphics.SmoothingMode = SmoothingMode.None;
+            using var pen = new Pen(settings.LuldColour, 1) { DashStyle = DashStyle.Dash };
+            using var brush = new SolidBrush(settings.LuldColour);
+            foreach (var (price, rough, upper) in new[] { (luld.Up, luld.UpRough, true), (luld.Down, luld.DownRough, false) })
+            {
+                if (double.IsNaN(price))
+                    continue;
+
+                float y = (float)converter.GetChartY(price);
+                if (!float.IsFinite(y))
+                    continue;
+
+                bool above = y < area.Top, below = y > area.Bottom;
+                if (!above && !below)
+                    graphics.DrawLine(pen, area.Left, y, area.Right, y);
+
+                string text = $"{(upper ? "LU" : "LD")} {(rough ? "~" : "")}{stock.FormatPrice(price)}{(above ? " ▲" : below ? " ▼" : "")}";
+                var size = graphics.MeasureString(text, this.bold);
+                float top = above ? area.Top + 2
+                    : below ? area.Bottom - size.Height - 2
+                    : upper ? y - size.Height - 1 : y + 1;
+                graphics.DrawString(text, this.bold, brush, area.Right - size.Width - 4, Math.Clamp(top, area.Top, area.Bottom - size.Height));
+            }
+        }
+        finally
+        {
+            graphics.Restore(state);
         }
     }
 

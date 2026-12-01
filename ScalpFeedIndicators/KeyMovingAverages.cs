@@ -308,6 +308,13 @@ public sealed class KeyMovingAverages : Indicator
     [InputParameter("Depth ladder trading and holding colour", 149)]
     public Color DepthLadderAbsorbed = Color.FromArgb(235, 235, 235);
 
+    // The LULD bands from the depth book, as dashed lines with their prices at the right edge (your request, 2026-12-01).
+    [InputParameter("Depth ladder: LULD bands (lines and prices)", 150)]
+    public bool DepthLadderLuld = true;
+
+    [InputParameter("Depth ladder LULD colour", 151)]
+    public Color DepthLadderLuldColour = Color.FromArgb(206, 147, 216);
+
     // The tape on the chart (TapeView, your request, 2026-11-30): a time and sales list and each print as a dot at its
     // price, each with its own switch.
     // On 10-second charts only by default (your choice, 2026-11-30).
@@ -597,7 +604,9 @@ public sealed class KeyMovingAverages : Indicator
                 this.DepthLadderPulls,
                 this.DepthLadderPulled,
                 this.DepthLadderAbsorbing,
-                this.DepthLadderAbsorbed));
+                this.DepthLadderAbsorbed,
+                this.DepthLadderLuld,
+                this.DepthLadderLuldColour));
             shown.Add("depth ladder");
         }
 
