@@ -13,6 +13,16 @@ namespace ScalpFeedVendor.Feed;
 internal sealed record FloatFacts(string Day, double Float, double SharesOut, double AverageVolume, long FetchedMs)
 {
     /// <summary>
+    /// The lower of the two figures given (your choice, 2026-12-01): a float can't be more than all the shares, so when the
+    /// site's float is the higher one, as GDHG's 29.5M against 589,088 shares left over from before a reverse split, the
+    /// share count is the float and the float the share count. Whatever reads them, here, in the cache or from the site.
+    /// </summary>
+    public double Float { get; init; } = Float > 0 && SharesOut > 0 ? Math.Min(Float, SharesOut) : Float;
+
+    /// <summary>The higher of the two figures given (Float).</summary>
+    public double SharesOut { get; init; } = Float > 0 && SharesOut > 0 ? Math.Max(Float, SharesOut) : SharesOut;
+
+    /// <summary>
     /// A 20-day average volume this many times the float or more means the float is out of date: these companies
     /// issue shares faster than they file. FGL on 2026-11-16 had a float of 8,557 after a 1:100 reverse split
     /// while trading 1.57M shares a day (183 times), and tastytrade's share count was just as old. The others

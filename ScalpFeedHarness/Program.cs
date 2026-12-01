@@ -2239,8 +2239,8 @@ async Task RunFloat()
     await Tick(FloatSource.BatchAfter);
     Check(calls.Select(c => $"{c.Capability} {string.Join(",", c.Symbols)}").SequenceEqual(["securities/stock_screener STALE,SVRE", "securities/stock_statistics SVRE"]),
         $"a stock that may be an ADS counted in ordinary shares (SVRE) has its statistics page fetched too; one whose float is left from before a reverse split doesn't ({string.Join("; ", calls.Select(c => $"{c.Capability} {string.Join(",", c.Symbols)}"))})");
-    Check(floats.Get("STALE")?.Float == 29_519_326 && floats.Get("SVRE") == null && arrived.SequenceEqual(["STALE"]),
-        "when the statistics page fails, the screener's float isn't kept in ordinary shares meanwhile");
+    Check(floats.Get("STALE") is { Float: 589_088, SharesOut: 29_519_326 } && floats.Get("SVRE") == null && arrived.SequenceEqual(["STALE"]),
+        "when the statistics page fails, the screener's float isn't kept in ordinary shares meanwhile; STALE's, over its share count, is swapped with it");
     statistics["SVRE"] = (200, $$$"""{"success":true,"data":{"alexandria":[{"creditsCost":5,"data":{{{Shares("83,560,053,168", "101,814,335,346", "37,917", "1.520%").ToJsonString()}}}}]}}""");
     calls.Clear();
     await Tick(TimeSpan.FromMinutes(5));
@@ -2414,6 +2414,16 @@ async Task RunFloat()
     var lghl = new FloatFacts("2026-11-19", double.NaN, 46_143, 651_637, ms);
     Check(lghl.Describe() == "no float on stockanalysis.com" && new FloatFacts("2026-11-19", double.NaN, double.NaN, double.NaN, ms).Describe() == "not on stockanalysis.com",
         "a stock the site has without a float (LGHL) says so, apart from one the site hasn't got");
+
+    // The lower figure is the float, the higher the share count (your choice, 2026-12-01).
+    var swapped = new FloatFacts("2026-12-01", 29_500_000, 589_088, 1_000_000, ms);
+    var screened = FloatFacts.FromScreener(new JsonObject { ["float"] = 29_500_000.0, ["sharesOut"] = 589_088.0, ["averageVolume"] = 1_000_000.0 }, "2026-12-01", ms);
+    Check(swapped is { Float: 589_088, SharesOut: 29_500_000 } && screened is { Float: 589_088, SharesOut: 29_500_000 },
+        $"a float over the share count (GDHG's 29.5M of 589,088) swaps them: 589,088 float, 29.5M shares ({swapped.Float:#,0}, {swapped.SharesOut:#,0})");
+    Check(new FloatFacts("2026-12-01", 3_000_000, 4_000_000, 0, ms) is { Float: 3_000_000, SharesOut: 4_000_000 }
+          && new FloatFacts("2026-12-01", 3_000_000, double.NaN, 0, ms) is { Float: 3_000_000 } f && double.IsNaN(f.SharesOut)
+          && new FloatFacts("2026-12-01", double.NaN, 46_143, 0, ms) is { SharesOut: 46_143 } g && double.IsNaN(g.Float),
+        "the right way round, or with either missing, they stay as they are");
 
     Directory.Delete(dir, true);
 }
