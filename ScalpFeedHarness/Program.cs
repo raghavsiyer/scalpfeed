@@ -2657,6 +2657,26 @@ void RunDepthLadder()
           && DepthLadder.MedianLevel([new(2.50, 100), new(2.49, 300)], [new(2.51, 500), new(2.52, 900)]) == 400 && double.IsNaN(DepthLadder.MedianLevel([], [])),
         "the median of every level both sides: the middle one, or the middle two's average; none with an empty book");
 
+    // Thicker bars on a higher-priced stock's chart (your request, 2026-12-01): prices added up into bars at least 5 px thick.
+    Check(DepthLadder.TicksPerBar(10, 5) == 1 && DepthLadder.TicksPerBar(1.5f, 5) == 5 && DepthLadder.TicksPerBar(2.5f, 5) == 2 && DepthLadder.TicksPerBar(0.3f, 5) == 20
+          && DepthLadder.TicksPerBar(float.NaN, 5) == 1,
+        "a step of 10 px is a bar alone; at 1.5 px, 5 steps make 7.5 px; at 2.5 px, 2 make 5; at 0.3 px, 20 make 6");
+    var bidLevels = new DepthLadder.Row[] { new(10.03, 500), new(10.02, 300), new(9.99, 1_000), new(9.97, 200), new(9.93, 4_000) };
+    var bidBars = DepthLadder.GroupBy(bidLevels, bids: true, 0.05);
+    Check(bidBars.Count == 3 && bidBars[0].Price == 10.03 && bidBars[0].Shares == 1_800 && bidBars[0].Levels.Count == 3 && bidBars[1].Price == 9.98 && bidBars[1].Shares == 200
+          && bidBars[2].Price == 9.93 && bidBars[2].Shares == 4_000,
+        $"bids in 5-cent bars down from the best bid: 10.03 to 9.99 add up to 1,800, 9.98 to 9.94 has the 9.97, then 9.93 ({string.Join("; ", bidBars.Select(b => $"{b.Price} {b.Shares}"))})");
+    var askBars = DepthLadder.GroupBy([new(10.04, 100), new(10.08, 900), new(10.09, 50)], bids: false, 0.05);
+    Check(askBars.Count == 2 && askBars[0].Price == 10.04 && askBars[0].Shares == 1_000 && askBars[1].Price == 10.09,
+        "asks up from the best ask, so the best bid's bar (hanging from 10.03) and the best ask's (sitting on 10.04) never overlap");
+    Check(DepthLadder.GroupBy(bidLevels, bids: true, 0.01).Count == bidLevels.Length, "a bar a step tall is each level alone");
+    Check(DepthLadder.MedianGroup(bidBars, askBars) == 1_000, "the median is the bars': of 1,800, 200, 4,000, 1,000 and 50, it's 1,000");
+
+    // Logarithmic lengths with no top (your choice, 2026-12-01): the median at 20 px, each doubling another 20.
+    Check(DepthLadder.LogLength(100, 100, 20) == 20 && DepthLadder.LogLength(200, 100, 20) == 40 && DepthLadder.LogLength(800, 100, 20) == 80
+          && Math.Abs(DepthLadder.LogLength(10_000, 100, 20) - (20 * (1 + Math.Log2(100)))) < 1e-3 && DepthLadder.LogLength(40, 100, 20) == 0,
+        "the median 20 px, twice it 40, eight times 80, a hundred times about 153; under half the median, nothing");
+
     // The LULD bands for the chart (your request, 2026-12-01), from those marker rows.
     var bands = DepthLadder.Luld([(2.56, "NSDQ"), (2.31, LuldBand.Label(false, true)), (2.81, LuldBand.Label(true, false)), (2.20, "Res")]);
     Check(bands.Down == 2.31 && !bands.DownRough && bands.Up == 2.81 && bands.UpRough, $"both bands found, the upper one an estimate ({bands})");

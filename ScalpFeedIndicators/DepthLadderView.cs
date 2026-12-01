@@ -69,6 +69,7 @@ internal sealed class DepthLadderView(Indicator owner)
     private const int RedrawMs = 200;
     private const float MaxRowHeight = 16;
     private const float MinRowHeight = 2;
+    private const float MinBarPixels = 5;
 
     private readonly Font font = new("Segoe UI", 7.5f);
     private readonly Font bold = new("Segoe UI", 8f, FontStyle.Bold);
@@ -263,7 +264,19 @@ internal sealed class DepthLadderView(Indicator owner)
             long tick = Environment.TickCount64;
             this.usualBook.Sample(tick, bids, asks);
             var usual = this.usualBook.Usual(tick);
-            double median = DepthLadder.MedianLevel(bids, asks);
+            // Bars at least 5 pixels thick (your request, 2026-12-01): when a price step is fewer pixels than that, as on a
+            // higher-priced stock's chart, neighbouring prices are added up into one bar, in round numbers of steps
+            // counted out from the best bid and ask (DepthLadder.TicksPerBar, GroupBy). The median is the bars'.
+            var converter = window.CoordinatesConverter;
+            Rectangle area = window.ClientRectangle;
+            double middle = DepthLadder.TierPrice(bids, asks);
+            float stepPixels = (float)Math.Abs(converter.GetChartY(middle) - converter.GetChartY(middle + DepthLadder.Step(middle)));
+            int ticks = DepthLadder.TicksPerBar(stepPixels, MinBarPixels);
+            double barSize = ticks * DepthLadder.Step(middle);
+            var bidBars = DepthLadder.GroupBy(bids, bids: true, barSize);
+            var askBars = DepthLadder.GroupBy(asks, bids: false, barSize);
+            float height = Math.Clamp(float.IsFinite(stepPixels) ? (ticks * stepPixels) - 1 : MinRowHeight, MinRowHeight, MaxRowHeight);
+            double median = DepthLadder.MedianGroup(bidBars, askBars);
             bool byBook = settings.Scale == DepthLadderScale.Baseline && median > 0;
             bool byTime = settings.Scale == DepthLadderScale.TimeToClear || (settings.Scale == DepthLadderScale.Baseline && !byBook);
             var pace = byTime ? this.pace.Read(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), minuteShares) : default;
@@ -294,13 +307,13 @@ internal sealed class DepthLadderView(Indicator owner)
             LadderRecorder.Book(stock.Name, this, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
                 () => FormattableString.Invariant($"{pace.PerSecond:0},{pace.LongPerSecond:0},{pace.ShortPerSecond:0},{pace.Scale:0.###},") + $"{Side(bids)},{Side(asks)}");
 
-            // A bar's length in pixels and its shade, 0 to 1. By the book: the median level's length times how many median
-            // levels it is, with no top. Otherwise the ladder's width times how strong it is.
+            // A bar's length in pixels and its shade, 0 to 1. By the book: logarithmic with no top (your choice,
+            // 2026-12-01), the median bar at the set length and each doubling as much again. Otherwise the ladder's width times how strong it is.
             Func<double, double> strength = timed
                 ? shares => DepthLadder.LogStrength(shares, faintAt, fullAt)
                 : shares => DepthLadder.Strength(shares, fullAt);
             Func<double, float> lengthOf = byBook
-                ? shares => BookBaseline.Length(shares, median, settings.UsualLength)
+                ? shares => DepthLadder.LogLength(shares, median, settings.UsualLength)
                 : shares => (float)(settings.Width * strength(shares));
             Func<double, double> shadeOf = byBook ? shares => BookBaseline.Shade(shares, median) : strength;
 
@@ -311,19 +324,14 @@ internal sealed class DepthLadderView(Indicator owner)
             this.watch.Book(tick, bids, asks, scale, least);
             var marks = new Marks(this.watch, tick, scale, least);
 
-            var converter = window.CoordinatesConverter;
-            Rectangle area = window.ClientRectangle;
             var state = graphics.Save();
             try
             {
                 graphics.SetClip(area);
                 graphics.SmoothingMode = SmoothingMode.None;
-                // One height for every bar: a price step on screen at the book's middle, within 2 to 16 pixels.
-                double middle = DepthLadder.TierPrice(bids, asks);
-                float step = (float)Math.Abs(converter.GetChartY(middle) - converter.GetChartY(middle + DepthLadder.Step(middle)));
-                float height = Math.Clamp(float.IsFinite(step) ? step - 1 : MinRowHeight, MinRowHeight, MaxRowHeight);
-                this.DrawSide(graphics, converter, area, bids, lengthOf, shadeOf, marks, settings.Bid, settings, height, asks: false);
-                this.DrawSide(graphics, converter, area, asks, lengthOf, shadeOf, marks, settings.Ask, settings, height, asks: true);
+                // One height for every bar: its price steps on screen at the book's middle, within 2 to 16 pixels.
+                this.DrawSide(graphics, converter, area, bidBars, lengthOf, shadeOf, marks, settings.Bid, settings, height, asks: false);
+                this.DrawSide(graphics, converter, area, askBars, lengthOf, shadeOf, marks, settings.Ask, settings, height, asks: true);
                 if (settings.Pulls)
                     this.DrawPulls(graphics, converter, area, lengthOf, settings, height, tick);
                 if (settings.BookReadout && usual.Near > 0)
@@ -342,7 +350,7 @@ internal sealed class DepthLadderView(Indicator owner)
                     + (floatFacts == null ? "not fetched yet" : floatFacts.Doubtful ? "likely out of date" : "unknown");
             string why = settings.Scale switch
             {
-                DepthLadderScale.Baseline when byBook => $"bars by the book's median level now, {median:#,0} shares at {settings.UsualLength:0} px, no top"
+                DepthLadderScale.Baseline when byBook => $"bars by the book's median bar now, {median:#,0} shares at {settings.UsualLength:0} px and as much again each doubling, {ticks} price step(s) a bar"
                     + (usual.Known ? $"; a side's usual 5 nearest {usual.Near:#,0}" : ""),
                                 DepthLadderScale.Baseline => $"no levels in the book, so {floatWhy}",
                 DepthLadderScale.TimeToClear when timed => $"{settings.FullSeconds:0.#} s of trading at {pace.PerSecond:#,0} shares/s, faintest at "
@@ -388,14 +396,15 @@ internal sealed class DepthLadderView(Indicator owner)
     /// </summary>
     /// <param name="lengthOf">A bar's length in pixels for so many shares.</param>
     /// <param name="shadeOf">How strongly a row of so many shares is coloured, 0 to 1.</param>
-    private void DrawSide(Graphics graphics, IChartWindowCoordinatesConverter converter, Rectangle area, List<DepthLadder.Row> rows, Func<double, float> lengthOf,
+    private void DrawSide(Graphics graphics, IChartWindowCoordinatesConverter converter, Rectangle area, List<DepthLadder.Group> bars, Func<double, float> lengthOf,
         Func<double, double> shadeOf, Marks marks, Color colour, DepthLadderLook settings, float height, bool asks)
     {
-        if (rows.Count == 0)
+        if (bars.Count == 0)
             return;
 
         // Each bar's middle: half a bar above an ask's price, half below a bid's.
         float shift = asks ? -height / 2 : height / 2;
+        var rows = bars.Select(b => new DepthLadder.Row(b.Price, b.Shares)).ToList();
         var ys = rows.Select(r => (float)converter.GetChartY(r.Price) + shift).ToArray();
         float right = area.Right - 1;
         using var text = new SolidBrush(Color.FromArgb(230, 235, 235, 235));
@@ -408,7 +417,7 @@ internal sealed class DepthLadderView(Indicator owner)
                 continue;
 
             // With no top on the usual-book scale, a bar can run across the whole chart, but no further.
-            double settled = marks.Settled(asks, rows[i]);
+            double settled = bars[i].Levels.Sum(level => marks.Settled(asks, level));
             double strength = shadeOf(settled);
             float width = Math.Clamp(lengthOf(settled), 3, area.Width);
             float shownWidth = Math.Clamp(lengthOf(rows[i].Shares), 3, area.Width);
@@ -419,7 +428,7 @@ internal sealed class DepthLadderView(Indicator owner)
             int alpha = (int)Math.Round(60 + (195 * strength));
             using (var fill = new SolidBrush(Color.FromArgb(alpha, colour)))
                 graphics.FillRectangle(fill, right - width, top, width, height);
-            if (settings.Absorbing && marks.Absorbing(asks, rows[i]))
+            if (settings.Absorbing && bars[i].Levels.Any(level => marks.Absorbing(asks, level)))
                 graphics.DrawRectangle(absorbed, right - shownWidth, top, shownWidth - 1, Math.Max(1, height - 1));
         }
 

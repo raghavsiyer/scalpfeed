@@ -237,7 +237,7 @@ public sealed class KeyMovingAverages : Indicator
     // and 1% of the float on 11-30. A new name each time, so a workspace that saved an earlier default doesn't keep it.
     [InputParameter("Depth ladder bars by", 131, variants: new object[]
     {
-        "The book's median level now (no top)", DepthLadderBaseline,
+        "The book's median bar now (log, no top)", DepthLadderBaseline,
         "Seconds of trading to clear it", DepthLadderTimeToClear,
         "A share of the stock's float", DepthLadderFloat,
         "A size for the stock's price tier", DepthLadderTiers,
@@ -246,8 +246,9 @@ public sealed class KeyMovingAverages : Indicator
     })]
     public int DepthLadderColours = DepthLadderBaseline;
 
-    // 20 pixels (your choice, 2026-12-01, from 40). A new name, so a workspace that saved 40 doesn't keep it.
-    [InputParameter("Depth ladder: a median-sized level draws (pixels)", 152, 5, 400, 5, 0)]
+    // 20 pixels (your choice, 2026-12-01, from 40): the median bar is that long and each doubling adds as much again, as
+    // the length is logarithmic (the same day). A new name each time, so a workspace that saved an earlier one doesn't keep it.
+    [InputParameter("Depth ladder: median bar, and each doubling, adds (pixels)", 152, 5, 400, 5, 0)]
     public int DepthLadderUsualLength = 20;
 
     [InputParameter("Depth ladder: bids and asks against usual (top right)", 153)]

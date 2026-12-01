@@ -187,6 +187,70 @@ internal static class DepthLadder
         return sizes.Count % 2 == 1 ? sizes[mid] : (sizes[mid - 1] + sizes[mid]) / 2;
     }
 
+    /// <summary>One bar on the ladder: the price at its inside edge, its shares, and the book's levels it adds up.</summary>
+    public sealed record Group(double Price, double Shares, IReadOnlyList<Row> Levels);
+
+    private static readonly int[] RoundTicks = [1, 2, 5, 10, 20, 50, 100, 200, 500, 1000];
+
+    /// <summary>
+    /// How many price steps go in one bar (your request, 2026-12-01): a cent can be a pixel or two on a higher-priced
+    /// stock's chart, so the bars came out thin. The fewest of 1, 2, 5, 10, 20... steps that make a bar minPixels tall.
+    /// </summary>
+    public static int TicksPerBar(float pixelsPerStep, float minPixels)
+    {
+        if (!(pixelsPerStep > 0) || !float.IsFinite(pixelsPerStep))
+            return 1;
+        foreach (int ticks in RoundTicks)
+        {
+            if (ticks * pixelsPerStep >= minPixels)
+                return ticks;
+        }
+
+        return RoundTicks[^1];
+    }
+
+    /// <summary>
+    /// One side's levels, best first, added up into bars of so many price steps, counted out from the best price, so the
+    /// best bid's and best ask's bars never overlap at the spread. A bar's price is its inside edge.
+    /// </summary>
+    public static List<Group> GroupBy(IReadOnlyList<Row> rows, bool bids, double barSize)
+    {
+        var groups = new List<Group>();
+        if (rows.Count == 0)
+            return groups;
+
+        double best = rows[0].Price;
+        var byIndex = new SortedDictionary<int, List<Row>>();
+        foreach (var row in rows)
+        {
+            double away = bids ? best - row.Price : row.Price - best;
+            int index = barSize > 0 ? (int)Math.Floor((away / barSize) + 1e-9) : 0;
+            if (!byIndex.TryGetValue(index, out var list))
+                byIndex[index] = list = new List<Row>();
+            list.Add(row);
+        }
+
+        foreach (var (index, levels) in byIndex)
+        {
+            double edge = Math.Round(bids ? best - (index * barSize) : best + (index * barSize), 8);
+            groups.Add(new Group(edge, levels.Sum(l => l.Shares), levels));
+        }
+
+        return groups;
+    }
+
+    /// <summary>The median of the bars' sizes, both sides; NaN with none.</summary>
+    public static double MedianGroup(IReadOnlyList<Group> bids, IReadOnlyList<Group> asks) =>
+        MedianLevel(bids.Select(g => new Row(g.Price, g.Shares)).ToList(), asks.Select(g => new Row(g.Price, g.Shares)).ToList());
+
+    /// <summary>
+    /// A bar's length, logarithmic with no top (your choice, 2026-12-01): the median's size at perDoubling pixels, and
+    /// each doubling adds as many again, so twice the median is 2 x perDoubling and a hundred times it about 7.6 x. Under
+    /// half the median, nothing (the ladder draws its least).
+    /// </summary>
+    public static float LogLength(double shares, double median, float perDoubling) =>
+        shares > 0 && median > 0 ? (float)Math.Max(0, perDoubling * (1 + Math.Log2(shares / median))) : 0;
+
     /// <summary>A row's size as the Market Depth panel reads it: whole hundreds, at least 1.</summary>
     public static double Hundreds(double shares) => Math.Max(1, Math.Floor(shares / SharesPerUnit));
 }
