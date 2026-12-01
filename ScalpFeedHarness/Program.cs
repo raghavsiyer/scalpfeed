@@ -1729,38 +1729,60 @@ void RunMacdV()
 }
 
 // The float from stockanalysis.com through Firecrawl, against canned answers: nothing is sent anywhere.
-// The chart's zoom-out limit (ZoomLimit; your request, 2026-12-01): learns which wheel gesture zooms out, then drops it at the limit.
+// The chart's zoom-out limit (ZoomLimit; your request, 2026-12-01): drops only the set zoom-out direction, once it's seen working.
 void RunZoomLimit()
 {
-    var zoom = new ZoomLimit { MinWidth = 3 };
-    int swipeDown = ZoomLimit.KeyOf(false, false, -120), swipeUp = ZoomLimit.KeyOf(false, false, 120), pinchIn = ZoomLimit.KeyOf(true, false, -120);
-    Check(swipeDown != swipeUp && swipeDown != pinchIn && ZoomLimit.KeyOf(false, true, -1) != swipeDown, "each gesture its own: direction, Ctrl, Shift");
+    const int down = -120, up = 120;
+    ZoomLimit Down(int from, int to)
+    {
+        var z = new ZoomLimit { MinWidth = 3 };
+        for (int w = from; w > to; w--)
+        {
+            z.Wheel(down, false, false, w);
+            z.Seen(w - 1);
+        }
 
-    Check(!zoom.Wheel(swipeDown, 3), "at the limit, a gesture not yet seen to zoom out goes through");
-    zoom.Seen(2);
-    Check(zoom.ZoomsOut(swipeDown) && zoom.Wheel(swipeDown, 2), "once it's made the candles narrower, it's dropped at or below the limit");
-    Check(!zoom.Wheel(swipeUp, 2), "the other way goes through");
-    zoom.Seen(4);
-    Check(!zoom.ZoomsOut(swipeUp) && !zoom.Wheel(swipeUp, 4), "and is known to zoom in");
-    Check(!zoom.Wheel(swipeDown, 4), "above the limit, zooming out goes through");
-    zoom.Seen(3);
-    Check(zoom.Wheel(swipeDown, 3), "down to the limit, and no further");
+        return z;
+    }
 
-    var scroll = new ZoomLimit { MinWidth = 3 };
-    int shiftDown = ZoomLimit.KeyOf(false, true, -120);
-    Check(!scroll.Wheel(shiftDown, 3), "a gesture that scrolls");
-    scroll.Seen(3);
-    Check(!scroll.ZoomsOut(shiftDown) && !scroll.Wheel(shiftDown, 3), "leaves the width alone, so it's never dropped");
+    var fresh = new ZoomLimit { MinWidth = 3 };
+    Check(fresh.ZoomsOut(down, false, false) && !fresh.ZoomsOut(up, false, false) && !fresh.ZoomsOut(down, true, false) && !fresh.ZoomsOut(down, false, true),
+        "zooming out is the plain wheel turning down, by default; with Ctrl or Shift it's something else");
+    Check(!fresh.Wheel(down, false, false, 3), "nothing is dropped before the direction has been seen zooming out");
 
-    var pinch = new ZoomLimit { MinWidth = 3 };
-    pinch.Wheel(pinchIn, 10);
-    pinch.Wheel(swipeDown, 8);
-    Check(pinch.ZoomsOut(pinchIn) && !pinch.ZoomsOut(swipeDown), "learned from the next event too, not only at a paint: the pinch made 10 into 8");
+    var zoom = Down(7, 3);
+    Check(zoom.Confirmed && zoom.Wheel(down, false, false, 3) && zoom.Wheel(down, false, false, 2), "zoomed out from 7 to 3, it's confirmed, and dropped at the limit or under it");
+    Check(!zoom.Wheel(down, false, false, 4), "above the limit, zooming out goes through");
+    Check(!zoom.Wheel(up, false, false, 3) && !zoom.Wheel(up, false, false, 1), "zooming in is never dropped");
+    Check(!zoom.Wheel(down, true, false, 3) && !zoom.Wheel(down, false, true, 3), "nor a pinch (Ctrl) or Shift with the wheel");
+
+    // Set the wrong way round: "down" really zooms in, so it only ever widens the candles.
+    var wrong = new ZoomLimit { MinWidth = 3 };
+    for (int w = 1; w < 6; w++)
+    {
+        Check(!wrong.Wheel(down, false, false, w), $"set the wrong way round, zooming in at {w} px goes through");
+        wrong.Seen(w + 1);
+    }
+
+    Check(!wrong.Confirmed && wrong.Off, "it's never confirmed, and is taken as the wrong way round");
+
+    // The JEM swipe of 2026-12-01: the width still catching up on a zoom-in when a zoom-out comes.
+    var lag = Down(7, 3);
+    lag.Wheel(down, false, false, 4);
+    lag.Seen(5);
+    Check(lag.Confirmed && !lag.Off, "one widening after a zoom-out doesn't undo four that narrowed");
+
+    var other = new ZoomLimit { MinWidth = 3, OutIsDown = false };
+    for (int w = 7; w > 3; w--)
+    {
+        other.Wheel(up, false, false, w);
+        other.Seen(w - 1);
+    }
+
+    Check(other.Wheel(up, false, false, 3) && !other.Wheel(down, false, false, 3), "set to up, up is dropped once seen zooming out, and down goes through");
 
     var off = new ZoomLimit { MinWidth = 0 };
-    off.Wheel(swipeDown, 3);
-    off.Seen(1);
-    Check(!off.Wheel(swipeDown, 1), "with no limit set, nothing is dropped");
+    Check(!off.Wheel(down, false, false, 1), "with no limit set, nothing is dropped");
 }
 
 // Each stock's country for the Float column (your request, 2026-11-30): FMP's company profile, one call per stock, once.

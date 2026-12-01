@@ -8,20 +8,27 @@ namespace ScalpFeedIndicators;
 /// Hooks a chart's wheel events to ZoomLimit, but only while its candles are near the limit: within twice the limit
 /// and a pixel. Listening all the time made every zoom feel choppier (you, 2026-12-01), as each of a swipe's many wheel
 /// events then goes through the indicator, so further out the chart zooms on its own as before. Checked at each paint,
-/// which a zoom step brings, and matched to the chart by its ID; unhooked when the indicator's cleared.
+/// which a zoom step brings, and matched to the chart by its ID; unhooked when the indicator's cleared. The first wheel
+/// events at the limit are logged with their direction, to check the direction setting against what the touchpad sends.
 /// </summary>
 internal sealed class ZoomGuard(Indicator owner)
 {
     private const int ControlKey = 0x11;
     private const int ShiftKey = 0x10;
-    private const int MostLogged = 6;
+    private const int MostLogged = 12;
 
     private readonly ZoomLimit limit = new();
     private IChart attached;
     private string attachedId;
+    private bool offLogged;
     private int logged;
 
-    public void Start(int minWidth) => this.limit.MinWidth = Math.Max(0, minWidth);
+    /// <param name="outIsDown">True when the wheel turning down zooms out.</param>
+    public void Start(int minWidth, bool outIsDown)
+    {
+        this.limit.MinWidth = Math.Max(0, minWidth);
+        this.limit.OutIsDown = outIsDown;
+    }
 
     /// <summary>The widest candles it listens at: near enough the limit that a swipe can't jump past it between paints.</summary>
     public static int ListenBelow(int minWidth) => minWidth > 0 ? (2 * minWidth) + 1 : 0;
@@ -31,8 +38,17 @@ internal sealed class ZoomGuard(Indicator owner)
     {
         var chart = owner.CurrentChart;
         int width = chart?.BarsWidth ?? 0;
-        bool near = chart != null && this.limit.MinWidth > 0 && width <= ListenBelow(this.limit.MinWidth);
+        bool near = chart != null && !this.limit.Off && this.limit.MinWidth > 0 && width <= ListenBelow(this.limit.MinWidth);
         string id = chart?.ID;
+
+        if (this.attached != null)
+            this.limit.Seen(width);
+
+        if (this.limit.Off && !this.offLogged)
+        {
+            this.offLogged = true;
+            this.Log("zoom limit off for this chart: the set zoom-out direction was widening the candles, so the direction setting looks the wrong way round", always: true);
+        }
 
         if (this.attached != null && (!near || id != this.attachedId))
             this.Stop();
@@ -42,11 +58,7 @@ internal sealed class ZoomGuard(Indicator owner)
             chart.MouseWheel += this.OnWheel;
             this.attached = chart;
             this.attachedId = id;
-            this.Log($"zoom limit listening at {width} px candles (limit {this.limit.MinWidth})");
         }
-
-        if (this.attached != null)
-            this.limit.Seen(width);
     }
 
     public void Stop()
@@ -57,7 +69,6 @@ internal sealed class ZoomGuard(Indicator owner)
         this.attached.MouseWheel -= this.OnWheel;
         this.attached = null;
         this.attachedId = null;
-        this.Log("zoom limit stopped listening");
     }
 
     private void OnWheel(object sender, ChartMouseNativeEventArgs e)
@@ -68,12 +79,13 @@ internal sealed class ZoomGuard(Indicator owner)
             if (chart == null || e == null)
                 return;
 
-            int key = ZoomLimit.KeyOf(Down(ControlKey), Down(ShiftKey), e.Delta);
-            if (!this.limit.Wheel(key, chart.BarsWidth))
-                return;
-
-            e.Handled = true;
-            this.Log($"chart kept from zooming out past {chart.BarsWidth} px candles (limit {this.limit.MinWidth})");
+            int width = chart.BarsWidth;
+            bool ctrl = Down(ControlKey), shift = Down(ShiftKey);
+            bool drop = this.limit.Wheel(e.Delta, ctrl, shift, width);
+            if (width <= this.limit.MinWidth)
+                this.Log($"wheel {(e.Delta < 0 ? "down" : "up")} ({e.Delta}{(ctrl ? ", Ctrl" : "")}{(shift ? ", Shift" : "")}) at {width} px candles: {(drop ? "dropped" : "let through")}");
+            if (drop)
+                e.Handled = true;
         }
         catch (Exception)
         {
@@ -81,10 +93,9 @@ internal sealed class ZoomGuard(Indicator owner)
         }
     }
 
-    /// <summary>The first few changes of state, to check how often it hooks and unhooks.</summary>
-    private void Log(string what)
+    private void Log(string what, bool always = false)
     {
-        if (this.logged >= MostLogged)
+        if (!always && this.logged >= MostLogged)
             return;
 
         this.logged++;

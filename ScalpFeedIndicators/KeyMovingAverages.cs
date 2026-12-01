@@ -359,10 +359,22 @@ public sealed class KeyMovingAverages : Indicator
     })]
     public int TapeBigBy = ScalpFeedIndicators.TapeBig.Stock;
 
-    // Zoomed out past this, 10-second candles go under a pixel wide and look broken up (your request, 2026-12-01).
-    // ZoomGuard drops the wheel events that would zoom out further; 0 turns it off.
+    // Zoomed out past this, 10-second candles go under a pixel wide and look broken up (your request, 2026-12-01: "the
+    // last 2 ticks of scrolling"; 3 px stops two steps short of Quantower's own end, 2 and 1). ZoomGuard drops the wheel
+    // events that would zoom out further; 0 turns it off.
     [InputParameter("Chart zooms out no further than (pixels per candle, 0 = no limit)", 180, 0, 20, 1, 0)]
     public int MinCandleWidth = 3;
+
+    // Which way zooms out is set rather than learned (your choice, 2026-12-01), as learning it mistook a zoom-in for one.
+    [InputParameter("Zooming out is the wheel or swipe turning", 181, variants: new object[]
+    {
+        "Down", ZoomOutDown,
+        "Up", ZoomOutUp,
+    })]
+    public int ZoomOutDirection = ZoomOutDown;
+
+    private const int ZoomOutDown = 0;
+    private const int ZoomOutUp = 1;
 
     [InputParameter("Tape big print: the stock's top (% of its prints)", 172, 0.1, 50, 0.1, 1)]
     public double TapeBigTopPercent = 1;
@@ -612,10 +624,8 @@ public sealed class KeyMovingAverages : Indicator
             shown.Add("tape");
         }
 
-        // Off (2026-12-01): learning which wheel gesture zooms out mistook a zoom-in for one during a fast swipe, as the
-        // candle width catches up a little after each event, and then blocked every direction at the limit.
         this.zoomGuard ??= new ZoomGuard(this);
-        this.zoomGuard.Start(0);
+        this.zoomGuard.Start(this.MinCandleWidth, this.ZoomOutDirection == ZoomOutDown);
 
         this.shortName = shown.Count > 0 ? $"MAs ({string.Join(", ", shown)})" : "MAs (none)";
         this.Trace("init done", this.LineColours());
