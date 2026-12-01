@@ -612,8 +612,10 @@ public sealed class KeyMovingAverages : Indicator
             shown.Add("tape");
         }
 
+        // Off (2026-12-01): learning which wheel gesture zooms out mistook a zoom-in for one during a fast swipe, as the
+        // candle width catches up a little after each event, and then blocked every direction at the limit.
         this.zoomGuard ??= new ZoomGuard(this);
-        this.zoomGuard.Start(this.MinCandleWidth);
+        this.zoomGuard.Start(0);
 
         this.shortName = shown.Count > 0 ? $"MAs ({string.Join(", ", shown)})" : "MAs (none)";
         this.Trace("init done", this.LineColours());
