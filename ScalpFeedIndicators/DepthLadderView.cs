@@ -18,10 +18,13 @@ namespace ScalpFeedIndicators;
 /// <param name="Pulls">Mark size pulled from a level without trading there.</param>
 /// <param name="Absorbing">Mark a level that's had at least half its size trade there and is still there.</param>
 /// <param name="MedianSeconds">With Baseline, the median bar is over the book of this many seconds (BookMedian); 0 is the book right now.</param>
+/// <param name="Flow">Show the tape's net buy/sell acceleration under the readout (FlowAcceleration).</param>
+/// <param name="FlowMark">Past this either way, the acceleration is in the side's colour, with an arrow.</param>
+/// <param name="FlowByAggression">Weigh each print by its aggression as well as its shares.</param>
 internal sealed record DepthLadderLook(int Width, int Scale, (double Below, double Shares)[] Tiers, double VolumeMultiple, double FloatShare,
     double FaintSeconds, double FullSeconds, Color Bid, Color Ask, bool Sizes, double LeastSize,
     double SettleSeconds, bool Pulls, Color Pulled, bool Absorbing, Color Absorbed, bool Luld, Color LuldColour, float UsualLength, bool BookReadout,
-    double MedianSeconds);
+    double MedianSeconds, bool Flow, double FlowMark, bool FlowByAggression);
 
 /// <summary>The depth ladder's colour scales, as Key Moving Averages' setting stores them.</summary>
 internal static class DepthLadderScale
@@ -86,6 +89,7 @@ internal sealed class DepthLadderView(Indicator owner)
     private readonly TradingPace pace = new();
     private readonly BookBaseline usualBook = new();
     private readonly BookMedian medianBook = new();
+    private readonly FlowAcceleration flow = new();
     private const long BarsAfterMs = 10_000;
     private const long BarsSettledMs = 3_000;
     private const long BarsRetryMs = 15_000;
@@ -109,6 +113,7 @@ internal sealed class DepthLadderView(Indicator owner)
         this.pace.Start(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
         this.usualBook.Clear();
         this.medianBook.Clear();
+        this.flow.Clear();
         Interlocked.Exchange(ref this.nextBarsMs, 0);
         this.barsReads = 0;
         if (chartSymbol == null)
@@ -149,6 +154,8 @@ internal sealed class DepthLadderView(Indicator owner)
             this.minute.Add(Environment.TickCount64, last.Size);
             this.pace.AddPrint(RangeBars.Ms(last.Time), last.Size);
             this.watch.Print(Environment.TickCount64, last.Price, last.Size);
+            int feedSide = last.AggressorFlag == AggressorFlag.Buy ? 1 : last.AggressorFlag == AggressorFlag.Sell ? -1 : 0;
+            this.flow.Add(Environment.TickCount64, FlowAcceleration.Weight(last.Price, last.Size, from.Bid, from.Ask, feedSide, this.look?.FlowByAggression ?? true));
             if (this.Fresh())
                 LadderRecorder.Print(from.Name, this, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
                     () => FormattableString.Invariant($"{RangeBars.Ms(last.Time)},{last.Price},{last.Size},{last.AggressorFlag},{last.Buyer}"));
@@ -342,12 +349,24 @@ internal sealed class DepthLadderView(Indicator owner)
                 this.DrawSide(graphics, converter, area, askBars, lengthOf, shadeOf, marks, settings.Ask, settings, height, asks: true);
                 if (settings.Pulls)
                     this.DrawPulls(graphics, converter, area, lengthOf, settings, height, tick);
-                if (settings.BookReadout && usual.Near > 0)
+                // Under the ladder's last bid bar (your request, 2026-12-01), where a bid bar hangs from its price: the readout,
+                // then the tape's net acceleration (the same day), kept on the chart together.
+                bool readout = settings.BookReadout && usual.Near > 0;
+                if (readout || settings.Flow)
                 {
-                    // Under the ladder's last bid bar (your request, 2026-12-01), where a bid bar hangs from its price.
                     float under = bidBars.Count > 0 ? (float)converter.GetChartY(bidBars[^1].Price) + height
                         : askBars.Count > 0 ? (float)converter.GetChartY(askBars[0].Price) : area.Bottom;
-                    this.DrawReadout(graphics, area, under, BookBaseline.Near(bids) / usual.Near, BookBaseline.Near(asks) / usual.Near, settings);
+                    float line = graphics.MeasureString("Bids", this.bold).Height;
+                    float block = (readout ? line : 0) + (settings.Flow ? line : 0);
+                    float y = Math.Max(area.Top + 2, Math.Min(float.IsFinite(under) ? under + 3 : area.Bottom, area.Bottom - block - 2));
+                    if (readout)
+                    {
+                        this.DrawReadout(graphics, area, y, BookBaseline.Near(bids) / usual.Near, BookBaseline.Near(asks) / usual.Near, settings);
+                        y += line;
+                    }
+
+                    if (settings.Flow)
+                        this.DrawFlow(graphics, area, y, this.flow.Read(tick), settings);
                 }
                 this.shown = true;
             }
@@ -546,22 +565,34 @@ internal sealed class DepthLadderView(Indicator owner)
     /// <summary>
     /// Each side's 5 nearest levels against the stock's usual (your choice, 2026-12-01): "Bids 0.6x · Asks 2.1x", each side
     /// in its own colour, to see the book thin out or stack up as it happens. Right under the ladder's last bid bar (your
-    /// request, the same day, after the top right, where it sat on the FRVP button), kept on the chart when that's off it.
+    /// request, the same day, after the top right, where it sat on the FRVP button), at y.
     /// </summary>
-    private void DrawReadout(Graphics graphics, Rectangle area, float under, double bids, double asks, DepthLadderLook settings)
+    private void DrawReadout(Graphics graphics, Rectangle area, float y, double bids, double asks, DepthLadderLook settings)
     {
         string bidText = $"Bids {bids:0.0}x", gap = "  ·  ", askText = $"Asks {asks:0.0}x";
         float bidWidth = graphics.MeasureString(bidText, this.bold).Width, gapWidth = graphics.MeasureString(gap, this.bold).Width;
         float askWidth = graphics.MeasureString(askText, this.bold).Width;
-        float textHeight = graphics.MeasureString(bidText, this.bold).Height;
         float x = area.Right - bidWidth - gapWidth - askWidth - 6;
-        float y = Math.Max(area.Top + 2, Math.Min(float.IsFinite(under) ? under + 3 : area.Bottom, area.Bottom - textHeight - 2));
         using var bidBrush = new SolidBrush(settings.Bid);
         using var askBrush = new SolidBrush(settings.Ask);
         using var gray = new SolidBrush(Color.FromArgb(200, 200, 200, 200));
         graphics.DrawString(bidText, this.bold, bidBrush, x, y);
         graphics.DrawString(gap, this.bold, gray, x + bidWidth, y);
         graphics.DrawString(askText, this.bold, askBrush, x + bidWidth + gapWidth, y);
+    }
+
+    /// <summary>
+    /// The tape's net buy/sell acceleration (FlowAcceleration), right-aligned at y: "Net accel -1.10 ▼" in the ask's colour
+    /// past the mark one way, "+0.93 ▲" in the bid's the other, grey between, and a dash until there's enough tape.
+    /// </summary>
+    private void DrawFlow(Graphics graphics, Rectangle area, float y, double accel, DepthLadderLook settings)
+    {
+        bool buying = accel >= settings.FlowMark, selling = accel <= -settings.FlowMark;
+        string text = double.IsNaN(accel) ? "Net accel –"
+            : FormattableString.Invariant($"Net accel {accel:+0.00;-0.00;0.00}") + (buying ? " ▲" : selling ? " ▼" : "");
+        using var brush = new SolidBrush(buying ? settings.Bid : selling ? settings.Ask : Color.FromArgb(200, 200, 200, 200));
+        float width = graphics.MeasureString(text, this.bold).Width;
+        graphics.DrawString(text, this.bold, brush, area.Right - width - 6, y);
     }
 
     /// <summary>For the log: the pulls marked, a line a minute while there are any.</summary>

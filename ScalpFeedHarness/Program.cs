@@ -2700,6 +2700,40 @@ void RunDepthLadder()
     nowMedian.Clear();
     Check(double.IsNaN(nowMedian.Median(2_000, 60_000, [], [], 0.01)), "cleared, and an empty book: none");
 
+    // Net buy/sell acceleration on the tape (your request, 2026-12-01), shown under the ladder's readout.
+    Check(FlowAcceleration.Aggression(10.02, 10.00, 10.02) == 1 && FlowAcceleration.Aggression(10.00, 10.00, 10.02) == -1
+          && Math.Abs(FlowAcceleration.Aggression(10.01, 10.00, 10.02)) < 1e-9 && FlowAcceleration.Aggression(10.10, 10.00, 10.02) == 3
+          && double.IsNaN(FlowAcceleration.Aggression(10.01, 0, 10.02)),
+        "aggression: at the ask +1, at the bid -1, midway 0, a sweep through the ask at most 3; none without a quote");
+    Check(FlowAcceleration.Weight(10.02, 100, 10.00, 10.02, 0, byAggression: true) == 100 && FlowAcceleration.Weight(10.10, 100, 10.00, 10.02, 0, true) == 300
+          && FlowAcceleration.Weight(10.015, 100, 10.00, 10.02, 0, byAggression: false) == 100 && FlowAcceleration.Weight(10.01, 100, double.NaN, double.NaN, -1, true) == -100,
+        "a print's weight: shares x aggression (a sweep 3x), or shares x side alone; without a quote, the feed's side");
+    var flowAccel = new FlowAcceleration();
+    for (long ms = 0; ms < 500; ms += 100)
+        flowAccel.Add(ms, 100);
+    Check(double.IsNaN(flowAccel.Read(400)), "five prints in: not enough to read yet");
+    for (long ms = 500; ms <= 9_900; ms += 100)
+        flowAccel.Add(ms, 100);
+    Check(double.IsNaN(flowAccel.Read(9_900)), "nor before 10 seconds of tape, while the 10-second window fills");
+    for (long ms = 10_000; ms <= 60_000; ms += 100)
+        flowAccel.Add(ms, 100);
+    double steady = flowAccel.Read(60_000);
+    for (long ms = 60_100; ms <= 62_000; ms += 100)
+        flowAccel.Add(ms, 500);
+    double burst = flowAccel.Read(62_000);
+    Check(Math.Abs(steady) < 0.05 && burst > 0.85, $"steady buying is no acceleration ({steady:0.00}); five times the buying for 2 seconds is past +0.85 ({burst:0.00})");
+    var sellAccel = new FlowAcceleration();
+    for (long ms = 0; ms <= 20_000; ms += 100)
+        sellAccel.Add(ms, ms % 200 == 0 ? 100 : -100);
+    double balanced = sellAccel.Read(20_000);
+    for (long ms = 20_100; ms <= 22_000; ms += 100)
+        sellAccel.Add(ms, -500);
+    double selling = sellAccel.Read(22_000);
+    Check(Math.Abs(balanced) < 0.05 && selling < -0.85, $"buys and sells netting out is none ({balanced:0.00}); then a selling burst is past -0.85 ({selling:0.00})");
+    Check(sellAccel.Read(60_000) is var later && (double.IsNaN(later) || Math.Abs(later) < 0.05), "and a quiet tape lets it fade");
+    sellAccel.Clear();
+    Check(double.IsNaN(sellAccel.Read(60_000)), "cleared for another stock");
+
     // Logarithmic lengths with no top (your choice, 2026-12-01): the median at 20 px, each doubling another 20.
     Check(DepthLadder.LogLength(100, 100, 20) == 20 && DepthLadder.LogLength(200, 100, 20) == 40 && DepthLadder.LogLength(800, 100, 20) == 80
           && Math.Abs(DepthLadder.LogLength(10_000, 100, 20) - (20 * (1 + Math.Log2(100)))) < 1e-3 && DepthLadder.LogLength(40, 100, 20) == 0,

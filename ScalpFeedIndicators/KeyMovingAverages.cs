@@ -258,6 +258,17 @@ public sealed class KeyMovingAverages : Indicator
     [InputParameter("Depth ladder: median bar over the last (seconds, 0 = right now)", 154, 0, 600, 5, 0)]
     public int DepthLadderMedianSeconds = 60;
 
+    // The tape's net buy/sell acceleration under the readout (your request, 2026-12-01), marked past 0.85 either way, the
+    // 5% most extreme on the ladder recordings that day.
+    [InputParameter("Depth ladder: net buy/sell acceleration (under the readout)", 155)]
+    public bool DepthLadderFlow = true;
+
+    [InputParameter("Depth ladder: net acceleration marked past (either way)", 156, 0.1, 5, 0.05, 2)]
+    public double DepthLadderFlowMark = 0.85;
+
+    [InputParameter("Depth ladder: net acceleration weighs prints by aggression", 157)]
+    public bool DepthLadderFlowByAggression = true;
+
     // 5 seconds (your choice, 2026-12-01, after 30 and then 10 on 11-30): half a 10-second bar of all trading. A new name
     // each time, so a workspace that saved an earlier default doesn't keep it.
     [InputParameter("Depth ladder full colour from (seconds to clear)", 142, 1, 600, 1, 0)]
@@ -624,7 +635,10 @@ public sealed class KeyMovingAverages : Indicator
                 this.DepthLadderLuldColour,
                 Math.Max(5, this.DepthLadderUsualLength),
                 this.DepthLadderBookReadout,
-                Math.Clamp(this.DepthLadderMedianSeconds, 0, 600)));
+                Math.Clamp(this.DepthLadderMedianSeconds, 0, 600),
+                this.DepthLadderFlow,
+                Math.Clamp(this.DepthLadderFlowMark, 0.1, 5),
+                this.DepthLadderFlowByAggression));
             shown.Add("depth ladder");
         }
 
