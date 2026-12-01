@@ -19,7 +19,8 @@ namespace ScalpFeedVendor.Feed;
 ///   (notes converted, resales). The site can be days behind a filing, so for 5 trading days after one a stock quoted
 ///   is asked about again once a day, until its float or share count moves from what was kept before.
 /// - A stock quoted whose float isn't kept, or is due again, goes in one call with the others quoted within 30 seconds.
-///   One the screener doesn't list is asked about again the next day.
+///   One the screener doesn't list (an ETF such as SPY, a unit, a warrant) is asked about again a week later (your
+///   choice, 2026-12-01; daily retries of those were half the batches left); one it lists without a float, the next day.
 /// - One whose float and share count look like the ordinary shares behind ADSs (FloatFacts.MaybeOrdinaryShares, SVRE)
 ///   is left out of the list, and when quoted has its statistics page fetched too, 5 credits, for the short interest
 ///   that counts the ADSs (FloatFacts.AdsScale).
@@ -59,6 +60,9 @@ internal sealed class FloatSource : IDisposable
 
     /// <summary>How old a float can get without a split or offering before it's fetched again.</summary>
     public static readonly TimeSpan MostAge = TimeSpan.FromDays(45);
+
+    /// <summary>How long before a stock the site doesn't list is asked about again; the monthly list brings it sooner if it's added.</summary>
+    public static readonly TimeSpan AskUnlistedAgainAfter = TimeSpan.FromDays(7);
 
     private static readonly TimeSpan TickEvery = TimeSpan.FromSeconds(5);
 
@@ -197,9 +201,10 @@ internal sealed class FloatSource : IDisposable
     }
 
     /// <summary>
-    /// Whether kept facts are due to be fetched again: none kept; not on the site, and not asked about today; 45 days
-    /// old; a split or offering (the last, by Eastern day, not one still to come) after the day they were fetched; or one
-    /// in the last 5 trading days whose effect hasn't been seen on the site, when they weren't fetched today.
+    /// Whether kept facts are due to be fetched again: none kept; not on the site, a week ago; on it without a float, and
+    /// not asked about today; 45 days old; a split or offering (the last, by Eastern day, not one still to come) after the
+    /// day they were fetched; or one in the last 5 trading days whose effect hasn't been seen on the site, when they
+    /// weren't fetched today.
     /// </summary>
     /// <param name="seen">Whether a fetch since that split or offering moved the float or share count.</param>
     public static bool Due(FloatFacts kept, DateTime? lastEvent, bool seen, DateTime utc)
@@ -208,6 +213,8 @@ internal sealed class FloatSource : IDisposable
             return true;
 
         string today = FloatFacts.DayOf(utc);
+        if (!kept.Known && double.IsNaN(kept.SharesOut))
+            return utc - DateTimeOffset.FromUnixTimeMilliseconds(kept.FetchedMs).UtcDateTime >= AskUnlistedAgainAfter;
         if (!kept.Known)
             return kept.Day != today;
 

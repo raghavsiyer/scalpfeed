@@ -2096,15 +2096,22 @@ async Task RunFloat()
     now = now.AddDays(1);
     floats.Want("GDHG");
     floats.Want("ZQZQX");
+    floats.Want("LGHL");
+    await Tick(FloatSource.BatchAfter);
+    Check(calls.Count == 1 && calls.Single().Symbols.SequenceEqual(["LGHL"]),
+        $"the next day a float found is still kept, one the site has without a float is asked about again, and one it doesn't list (ZQZQX) isn't ({string.Join(" ", calls.SelectMany(c => c.Symbols))})");
+    calls.Clear();
+    now = now.AddDays(6);
+    floats.Want("ZQZQX");
     await Tick(FloatSource.BatchAfter);
     Check(calls.Count == 1 && calls.Single().Symbols.SequenceEqual(["ZQZQX"]) && floats.Get("ZQZQX") is { Known: false } zq && zq.Day == FloatFacts.DayOf(now),
-        $"the next day a float found is still kept, and a stock not listed is asked about again ({string.Join(" ", calls.SelectMany(c => c.Symbols))})");
+        $"a week after, it is ({string.Join(" ", calls.SelectMany(c => c.Symbols))})");
 
     calls.Clear();
-    now = now.AddDays(27.5);
+    now = now.AddDays(20);
     floats.Want("GDHG");
     await Tick(FloatSource.BatchAfter);
-    Check(calls.IsEmpty, "with no split or offering, a float isn't fetched again four weeks on");
+    Check(calls.IsEmpty, "with no split or offering, a float isn't fetched again 27 days on");
 
     // When a kept float is due again (Thursday 2026-12-03 to the next Monday and on; the ET day counts).
     var t = new DateTime(2026, 12, 3, 15, 0, 0, DateTimeKind.Utc);
@@ -2114,7 +2121,10 @@ async Task RunFloat()
         "a float is kept 45 days without a split or offering, for share issues with no 424B, then fetched again");
     Check(FloatSource.Due(null, null, false, t) && FloatSource.Due(keptT with { Float = double.NaN, Day = "2026-12-02" }, null, false, t)
           && !FloatSource.Due(keptT with { Float = double.NaN }, null, false, t),
-        "none kept is due, and one the site hasn't got is due the next day");
+        "none kept is due, and one the site has without a float is due the next day");
+    var unlistedT = keptT with { Float = double.NaN, SharesOut = double.NaN, AverageVolume = double.NaN };
+    Check(!FloatSource.Due(unlistedT, null, false, t.AddDays(6.9)) && FloatSource.Due(unlistedT, null, false, t.AddDays(7)),
+        "one the site doesn't list at all is due a week after it was asked about");
     Check(FloatSource.Due(keptT, friday, false, t.AddDays(4)) && FloatSource.Due(keptT, friday, true, t.AddDays(4)),
         "a split or offering dated after the day the float was fetched makes it due");
     Check(!FloatSource.Due(keptT, t.Date, false, t.AddHours(2)) && FloatSource.Due(keptT, t.Date, false, t.AddDays(1)) && !FloatSource.Due(keptT, t.Date, true, t.AddDays(1)),
