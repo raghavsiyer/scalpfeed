@@ -506,6 +506,19 @@ void RunDayChange()
         "volume in thousands to the tens, cut: 21,284,567 and 21,289,999 shares both read 21,280");
     Check(WatchlistShown.Rvol(3.47) == 3.4 && WatchlistShown.Rvol(3.49999) == 3.4 && WatchlistShown.Rvol(2.3) == 2.3 && WatchlistShown.Rvol(0.99) == 0.9 && WatchlistShown.Rvol(12) == 12,
         "RVOL to one decimal, cut: 3.47 reads 3.4, 0.99 reads 0.9");
+
+    // Symbol Info's Today group (your request, 2026-12-01).
+    var today = TodayInfo.Rows(new TodayNumbers(45.87, 21_284_567, 5_513_000, 3_100_000, 6.866, 2.3456, 0.4237, 312));
+    string Text(string id) => today.FirstOrDefault(r => r.Id == id).Text;
+    Check(Text("todayChange") == "+45%" && Text("todayVolume") == "21.3M" && Text("todayDollarVolume") == "$5.5M" && Text("todayAverageVolume") == "3.1M",
+        $"change cut to a whole per cent with its sign, volumes short ({string.Join(", ", today.Select(r => r.Text))})");
+    Check(Text("todayRvol") == "6.8" && Text("todayTodRvol") == "2.35" && Text("todayRotation") == "0.42x" && Text("todayTrades") == "312",
+        "RVOL cut to one decimal, time-of-day RVOL with two, rotation as a multiple, trades a minute");
+    var early = TodayInfo.Rows(new TodayNumbers(-3.7, 50_000, double.NaN, double.NaN, double.NaN, double.NaN, 2.36, -1));
+    Check(early.Select(r => r.Id).SequenceEqual(["todayChange", "todayVolume", "todayRotation"]) && early[0].Text == "-3%" && early[2].Text == "2.4x",
+        "what isn't known yet is left out; a fall reads -3%; a rotation over 1 has one decimal");
+    Check(TodayInfo.Signature(today) != TodayInfo.Signature(early) && TodayInfo.Signature(today) == TodayInfo.Signature(TodayInfo.Rows(new TodayNumbers(45.87, 21_284_567, 5_513_000, 3_100_000, 6.866, 2.3456, 0.4237, 312))),
+        "the same numbers sign the same, so Symbol Info is only sent again when something moved");
 }
 
 // RVOL's arithmetic, then, for any symbols given, today's figure from tastytrade's daily candles (read-only).

@@ -72,6 +72,8 @@ internal sealed class TastytradeMarketVendor : Vendor, IFeedSink
 
     private FloatSource floats;
     private CountrySource countries;
+    private long nextSymbolInfoMs;
+    private readonly ConcurrentDictionary<string, string> symbolInfoShown = new();
     private SplitSource splits;
     private OfferingSource offerings;
     private VolumeAverages averages;
@@ -447,7 +449,62 @@ internal sealed class TastytradeMarketVendor : Vendor, IFeedSink
         if (IbkrRestrictions.Shared.Sector(symbol) is { Industry.Length: > 0 } sector)
             items.Add(CompanyItem("industry", "Industry", sector.Industry, 50));
 
+        // The day's numbers, as the Watchlist has them (TodayInfo; your request, 2026-12-01). Kept current on charted
+        // stocks by RefreshSymbolInfo.
+        if (this.statesByStreamer.TryGetValue(this.streamerById.GetValueOrDefault(symbol, symbol), out var state))
+        {
+            int sort = 100;
+            foreach (var (id, name, text) in TodayInfo.Rows(this.Today(state, DateTime.UtcNow)))
+                items.Add(FloatItem(id, name, text, sort++, "Today"));
+        }
+
         return items.Count > 0 ? items : null;
+    }
+
+    /// <summary>A stock's numbers for the day, worked out as PushDayBar does for its Watchlist row.</summary>
+    private TodayNumbers Today(SymbolState state, DateTime utc)
+    {
+        double from = DayChange.Base(utc, state.PrevClose, state.DayClose);
+        double change = from > 0 && state.LastPrice > 0 ? (state.LastPrice - from) / from * 100 : double.NaN;
+        double average = this.averages?.Get(state.Streamer) ?? double.NaN;
+        var averages = this.averages;
+        double todRvol = RelativeVolumeMath.TimeOfDayRatio(state.DayVolume, this.timeOfDay?.Get(state.Streamer),
+            day => averages?.DayVolume(state.Streamer, day) ?? double.NaN, utc);
+        return new TodayNumbers(
+            change,
+            state.DayVolume,
+            state.DayTurnover > 0 ? state.DayTurnover : double.NaN,
+            average > 0 ? average : double.NaN,
+            RelativeVolumeMath.Ratio(state.DayVolume, average),
+            todRvol,
+            FloatFacts.Rotation(this.floats?.Get(state.Id), state.DayVolume),
+            state.Trades.PerMinute(Environment.TickCount64));
+    }
+
+    /// <summary>
+    /// Every 10 seconds, sends each charted stock again when its Today numbers have moved, so Symbol Info keeps up
+    /// (your request, 2026-12-01). Only charted ones, which Symbol Info follows: a Watchlist row has its columns.
+    /// </summary>
+    private void RefreshSymbolInfo()
+    {
+        long now = Environment.TickCount64;
+        if (now < this.nextSymbolInfoMs)
+            return;
+        this.nextSymbolInfoMs = now + 10_000;
+
+        var utc = DateTime.UtcNow;
+        foreach (var state in this.statesByStreamer.Values)
+        {
+            if (!state.LastOn || state.Id == null || !this.equityBySymbol.TryGetValue(state.Id, out var info))
+                continue;
+
+            string shown = TodayInfo.Signature(TodayInfo.Rows(this.Today(state, utc)));
+            if (this.symbolInfoShown.TryGetValue(state.Id, out var before) && before == shown)
+                continue;
+
+            this.symbolInfoShown[state.Id] = shown;
+            this.PushMessage(this.CreateSymbol(info));
+        }
     }
 
     private static AdditionalInfoItem CompanyItem(string id, string name, string value, int sortIndex) => FloatItem(id, name, value, sortIndex, "Company");
@@ -1311,6 +1368,7 @@ internal sealed class TastytradeMarketVendor : Vendor, IFeedSink
             this.CheckToken(link);
             this.WantAverages();
             this.RefreshTradeRates();
+            this.RefreshSymbolInfo();
             this.WriteStats(link);
         }
         catch (Exception ex)
