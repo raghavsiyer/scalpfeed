@@ -73,6 +73,7 @@ internal sealed class TastytradeMarketVendor : Vendor, IFeedSink
     private FloatSource floats;
     private CountrySource countries;
     private long nextSymbolInfoMs;
+    private int symbolInfoSentLogged;
     private readonly ConcurrentDictionary<string, string> symbolInfoShown = new();
     private SplitSource splits;
     private OfferingSource offerings;
@@ -476,6 +477,7 @@ internal sealed class TastytradeMarketVendor : Vendor, IFeedSink
         double todRvol = RelativeVolumeMath.TimeOfDayRatio(state.DayVolume, this.timeOfDay?.Get(state.Streamer),
             day => averages?.DayVolume(state.Streamer, day) ?? double.NaN, utc);
         return new TodayNumbers(
+            state.LastPrice > 0 ? state.LastPrice : double.NaN,
             change,
             state.DayVolume,
             state.DayTurnover > 0 ? state.DayTurnover : double.NaN,
@@ -509,6 +511,10 @@ internal sealed class TastytradeMarketVendor : Vendor, IFeedSink
 
             this.symbolInfoShown[state.Id] = shown;
             this.PushMessage(this.CreateSymbol(info));
+
+            // To find out why Symbol Info hadn't shown the Today group (2026-12-01): whether these go out at all.
+            if (Interlocked.Increment(ref this.symbolInfoSentLogged) <= 20)
+                Log.Info($"[symbol-info] sent {state.Id} again with Today: {shown}");
         }
     }
 
