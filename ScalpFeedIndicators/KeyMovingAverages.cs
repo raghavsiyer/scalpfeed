@@ -237,7 +237,7 @@ public sealed class KeyMovingAverages : Indicator
     // and 1% of the float on 11-30. A new name each time, so a workspace that saved an earlier default doesn't keep it.
     [InputParameter("Depth ladder bars by", 131, variants: new object[]
     {
-        "The book's median bar now (log, no top)", DepthLadderBaseline,
+        "The book's median bar (log, no top)", DepthLadderBaseline,
         "Seconds of trading to clear it", DepthLadderTimeToClear,
         "A share of the stock's float", DepthLadderFloat,
         "A size for the stock's price tier", DepthLadderTiers,
@@ -253,6 +253,10 @@ public sealed class KeyMovingAverages : Indicator
 
     [InputParameter("Depth ladder: bids and asks against usual (top right)", 153)]
     public bool DepthLadderBookReadout = true;
+
+    // A minute (your choice, 2026-12-01, over the median right now): steadier, and a book thickening or thinning shows.
+    [InputParameter("Depth ladder: median bar over the last (seconds, 0 = right now)", 154, 0, 600, 5, 0)]
+    public int DepthLadderMedianSeconds = 60;
 
     // 5 seconds (your choice, 2026-12-01, after 30 and then 10 on 11-30): half a 10-second bar of all trading. A new name
     // each time, so a workspace that saved an earlier default doesn't keep it.
@@ -619,7 +623,8 @@ public sealed class KeyMovingAverages : Indicator
                 this.DepthLadderLuld,
                 this.DepthLadderLuldColour,
                 Math.Max(5, this.DepthLadderUsualLength),
-                this.DepthLadderBookReadout));
+                this.DepthLadderBookReadout,
+                Math.Clamp(this.DepthLadderMedianSeconds, 0, 600)));
             shown.Add("depth ladder");
         }
 

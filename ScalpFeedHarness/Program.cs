@@ -2672,6 +2672,24 @@ void RunDepthLadder()
     Check(DepthLadder.GroupBy(bidLevels, bids: true, 0.01).Count == bidLevels.Length, "a bar a step tall is each level alone");
     Check(DepthLadder.MedianGroup(bidBars, askBars) == 1_000, "the median is the bars': of 1,800, 200, 4,000, 1,000 and 50, it's 1,000");
 
+    // The median bar over a rolling window (your choice, 2026-12-01, a minute): a copy of the book each second.
+    DepthLadder.Row[] thinBids = [new(10.03, 500), new(10.02, 300)], thinAsks = [new(10.04, 100), new(10.05, 900)];
+    DepthLadder.Row[] thickBids = [new(10.03, 10_000), new(10.02, 10_000)], thickAsks = [new(10.04, 10_000), new(10.05, 10_000)];
+    var rollingMedian = new BookMedian();
+    Check(rollingMedian.Median(0, 60_000, thinBids, thinAsks, 0.01) == 400, "the first copy alone, with no wait: of 500, 300, 100 and 900, 400");
+    Check(rollingMedian.Median(500, 60_000, thickBids, thickAsks, 0.01) == 400, "half a second on, no new copy yet, so a book that's suddenly thick doesn't move it");
+    Check(rollingMedian.Median(1_000, 60_000, thickBids, thickAsks, 0.01) == 5_450,
+        "a second on it's copied, and the median is of both copies' bars: 100, 300, 500, 900 and four 10,000s, so 5,450");
+    Check(rollingMedian.Median(61_000, 60_000, thickBids, thickAsks, 0.01) == 10_000, "a minute on, the thin book has gone out of the window");
+    var zoomedMedian = new BookMedian();
+    Check(zoomedMedian.Median(0, 60_000, thinBids, thinAsks, 0.05) == 900, "in the ladder's bars as drawn now: 5-cent bars of 800 and 1,000, so 900");
+    Check(zoomedMedian.Median(200, 60_000, thinBids, thinAsks, 0.01) == 400, "and a zoom that changes the bars takes effect at once");
+    var nowMedian = new BookMedian();
+    nowMedian.Median(0, 0, thinBids, thinAsks, 0.01);
+    Check(nowMedian.Median(1_000, 0, thickBids, thickAsks, 0.01) == 10_000, "with no window, only the latest copy");
+    nowMedian.Clear();
+    Check(double.IsNaN(nowMedian.Median(2_000, 60_000, [], [], 0.01)), "cleared, and an empty book: none");
+
     // Logarithmic lengths with no top (your choice, 2026-12-01): the median at 20 px, each doubling another 20.
     Check(DepthLadder.LogLength(100, 100, 20) == 20 && DepthLadder.LogLength(200, 100, 20) == 40 && DepthLadder.LogLength(800, 100, 20) == 80
           && Math.Abs(DepthLadder.LogLength(10_000, 100, 20) - (20 * (1 + Math.Log2(100)))) < 1e-3 && DepthLadder.LogLength(40, 100, 20) == 0,

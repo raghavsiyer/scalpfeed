@@ -631,6 +631,71 @@ internal sealed class BookBaseline
     }
 }
 
+/// <summary>
+/// The book's median bar over a rolling window, that the ladder's bars are measured against (your choice, 2026-12-01, a
+/// minute by default, over the median right now). The median right now moved with every order, and every bar's length
+/// with it: on JEM's recordings that day, by more than 5 pixels within a second 42% of the time, against 8% over 10
+/// seconds and under 2% over a minute; and as the bars were always measured against the book of that moment, a book
+/// thickening or thinning as a whole never showed. Over a minute it does, about 15 to 20 pixels either way. A copy of the
+/// book is kept each second, and the median is of every bar in the window's copies, each added up into bars the way the
+/// ladder is drawing them now (DepthLadder.GroupBy, from that copy's best bid and ask), so a zoom that changes the bar
+/// size takes effect at once. From the first copy, with no wait. Nothing here needs Quantower. Locks for itself.
+/// </summary>
+internal sealed class BookMedian
+{
+    public const long SampleEveryMs = 1_000;
+    public const int MostLevels = 50;
+
+    private readonly object gate = new();
+    private readonly Queue<(long Ms, DepthLadder.Row[] Bids, DepthLadder.Row[] Asks)> samples = new();
+    private long? lastSampleMs;
+    private (double BarSize, int Count, long FirstMs, long LastMs) cachedFor;
+    private double cached = double.NaN;
+
+    /// <summary>The window's median bar now, after a copy of this book if a second has passed; NaN with none.</summary>
+    public double Median(long nowMs, long windowMs, IReadOnlyList<DepthLadder.Row> bids, IReadOnlyList<DepthLadder.Row> asks, double barSize)
+    {
+        lock (this.gate)
+        {
+            if ((this.lastSampleMs is not long last || nowMs - last >= SampleEveryMs) && bids.Count + asks.Count > 0)
+            {
+                this.lastSampleMs = nowMs;
+                this.samples.Enqueue((nowMs, bids.Take(MostLevels).ToArray(), asks.Take(MostLevels).ToArray()));
+            }
+
+            while (this.samples.Count > 1 && nowMs - this.samples.Peek().Ms >= Math.Max(SampleEveryMs, windowMs))
+                this.samples.Dequeue();
+            if (this.samples.Count == 0)
+                return double.NaN;
+
+            var key = (barSize, this.samples.Count, this.samples.Peek().Ms, this.lastSampleMs ?? 0);
+            if (key == this.cachedFor)
+                return this.cached;
+
+            var bars = new List<DepthLadder.Row>();
+            foreach (var (_, sampleBids, sampleAsks) in this.samples)
+            {
+                bars.AddRange(DepthLadder.GroupBy(sampleBids, bids: true, barSize).Select(g => new DepthLadder.Row(g.Price, g.Shares)));
+                bars.AddRange(DepthLadder.GroupBy(sampleAsks, bids: false, barSize).Select(g => new DepthLadder.Row(g.Price, g.Shares)));
+            }
+
+            this.cachedFor = key;
+            return this.cached = DepthLadder.MedianLevel(bars, []);
+        }
+    }
+
+    public void Clear()
+    {
+        lock (this.gate)
+        {
+            this.samples.Clear();
+            this.lastSampleMs = null;
+            this.cachedFor = default;
+            this.cached = double.NaN;
+        }
+    }
+}
+
 /// <param name="PerSecond">The pace: the faster of the two, NaN with neither or nothing traded.</param>
 /// <param name="LongPerSecond">The last 5 whole minutes' average from the bars, NaN without them.</param>
 /// <param name="ShortPerSecond">The last minute's from the tape, brought up to the market's, NaN without it.</param>

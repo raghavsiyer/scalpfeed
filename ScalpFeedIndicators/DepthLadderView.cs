@@ -17,9 +17,11 @@ namespace ScalpFeedIndicators;
 /// <param name="SettleSeconds">A level's size counts in full once it's kept it this long (LevelWatch); 0 counts it at once.</param>
 /// <param name="Pulls">Mark size pulled from a level without trading there.</param>
 /// <param name="Absorbing">Mark a level that's had at least half its size trade there and is still there.</param>
+/// <param name="MedianSeconds">With Baseline, the median bar is over the book of this many seconds (BookMedian); 0 is the book right now.</param>
 internal sealed record DepthLadderLook(int Width, int Scale, (double Below, double Shares)[] Tiers, double VolumeMultiple, double FloatShare,
     double FaintSeconds, double FullSeconds, Color Bid, Color Ask, bool Sizes, double LeastSize,
-    double SettleSeconds, bool Pulls, Color Pulled, bool Absorbing, Color Absorbed, bool Luld, Color LuldColour, float UsualLength, bool BookReadout);
+    double SettleSeconds, bool Pulls, Color Pulled, bool Absorbing, Color Absorbed, bool Luld, Color LuldColour, float UsualLength, bool BookReadout,
+    double MedianSeconds);
 
 /// <summary>The depth ladder's colour scales, as Key Moving Averages' setting stores them.</summary>
 internal static class DepthLadderScale
@@ -83,6 +85,7 @@ internal sealed class DepthLadderView(Indicator owner)
     private readonly RollingVolume minute = new();
     private readonly TradingPace pace = new();
     private readonly BookBaseline usualBook = new();
+    private readonly BookMedian medianBook = new();
     private const long BarsAfterMs = 10_000;
     private const long BarsSettledMs = 3_000;
     private const long BarsRetryMs = 15_000;
@@ -105,6 +108,7 @@ internal sealed class DepthLadderView(Indicator owner)
         Interlocked.Increment(ref this.generation);
         this.pace.Start(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
         this.usualBook.Clear();
+        this.medianBook.Clear();
         Interlocked.Exchange(ref this.nextBarsMs, 0);
         this.barsReads = 0;
         if (chartSymbol == null)
@@ -259,8 +263,9 @@ internal sealed class DepthLadderView(Indicator owner)
             var luld = DepthLadder.Luld((book.Bids ?? []).Concat(book.Asks ?? []).Select(i => (i.Price, i.MMID)));
             double minuteShares = this.minute.PerMinute(Environment.TickCount64);
 
-            // With that scale, bars go by the book's median level right now (your choice, 2026-12-01, over its usual average
-            // of the last 30 minutes, earlier the same day). The usual book (BookBaseline) is still kept, for the readout.
+            // With that scale, bars go by the book's median bar over the last minute (your choice, 2026-12-01, after its usual
+            // average level of the last 30 minutes and then the median right now, the same day; BookMedian). The usual book
+            // (BookBaseline) is still kept, for the readout.
             long tick = Environment.TickCount64;
             this.usualBook.Sample(tick, bids, asks);
             var usual = this.usualBook.Usual(tick);
@@ -276,7 +281,10 @@ internal sealed class DepthLadderView(Indicator owner)
             var bidBars = DepthLadder.GroupBy(bids, bids: true, barSize);
             var askBars = DepthLadder.GroupBy(asks, bids: false, barSize);
             float height = Math.Clamp(float.IsFinite(stepPixels) ? (ticks * stepPixels) - 1 : MinRowHeight, MinRowHeight, MaxRowHeight);
-            double median = DepthLadder.MedianGroup(bidBars, askBars);
+            bool rolling = settings.Scale == DepthLadderScale.Baseline && settings.MedianSeconds > 0;
+            double median = rolling
+                ? this.medianBook.Median(tick, (long)(settings.MedianSeconds * 1000), bids, asks, barSize)
+                : DepthLadder.MedianGroup(bidBars, askBars);
             bool byBook = settings.Scale == DepthLadderScale.Baseline && median > 0;
             bool byTime = settings.Scale == DepthLadderScale.TimeToClear || (settings.Scale == DepthLadderScale.Baseline && !byBook);
             var pace = byTime ? this.pace.Read(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), minuteShares) : default;
@@ -350,7 +358,7 @@ internal sealed class DepthLadderView(Indicator owner)
                     + (floatFacts == null ? "not fetched yet" : floatFacts.Doubtful ? "likely out of date" : "unknown");
             string why = settings.Scale switch
             {
-                DepthLadderScale.Baseline when byBook => $"bars by the book's median bar now, {median:#,0} shares at {settings.UsualLength:0} px and as much again each doubling, {ticks} price step(s) a bar"
+                DepthLadderScale.Baseline when byBook => $"bars by the book's median bar {(rolling ? $"over the last {settings.MedianSeconds:0} s" : "now")}, {median:#,0} shares at {settings.UsualLength:0} px and as much again each doubling, {ticks} price step(s) a bar"
                     + (usual.Known ? $"; a side's usual 5 nearest {usual.Near:#,0}" : ""),
                                 DepthLadderScale.Baseline => $"no levels in the book, so {floatWhy}",
                 DepthLadderScale.TimeToClear when timed => $"{settings.FullSeconds:0.#} s of trading at {pace.PerSecond:#,0} shares/s, faintest at "
