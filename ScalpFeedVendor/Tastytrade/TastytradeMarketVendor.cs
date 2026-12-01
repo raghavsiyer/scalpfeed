@@ -441,13 +441,18 @@ internal sealed class TastytradeMarketVendor : Vendor, IFeedSink
             items.Add(FloatItem("floatFetched", "Float fetched", fetched, 30));
         }
 
-        // Where the company's based (CountrySource) and its industry from IBKR's contract details (IbkrRestrictions; your
-        // request, 2026-11-30), in a group of their own. Only the industry, the middle of IBKR's three ("Biotechnology"
-        // between "Consumer, Non-cyclical" and "Medical-Biomedical/Gene"), for now (your choice, the same day).
+        // Where the company's based (CountrySource) and its sector and industry from IBKR's contract details
+        // (IbkrRestrictions; your request, 2026-11-30), in a group of their own: the first two of IBKR's three ("Consumer,
+        // Non-cyclical", then "Biotechnology"; the sector added 2026-12-01), without the third ("Medical-Biomedical/Gene").
         if (this.countries?.Get(symbol) is { Known: true } country)
             items.Add(CompanyItem("country", "Country", $"{country.Name} ({country.Code})", 40));
-        if (IbkrRestrictions.Shared.Sector(symbol) is { Industry.Length: > 0 } sector)
-            items.Add(CompanyItem("industry", "Industry", sector.Industry, 50));
+        if (IbkrRestrictions.Shared.Sector(symbol) is { } sector)
+        {
+            if (sector.Sector.Length > 0)
+                items.Add(CompanyItem("sector", "Sector", sector.Sector, 45));
+            if (sector.Industry.Length > 0)
+                items.Add(CompanyItem("industry", "Industry", sector.Industry, 50));
+        }
 
         // The day's numbers, as the Watchlist has them (TodayInfo; your request, 2026-12-01). Kept current on charted
         // stocks by RefreshSymbolInfo.
