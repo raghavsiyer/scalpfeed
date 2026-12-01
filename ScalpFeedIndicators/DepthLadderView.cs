@@ -1,5 +1,6 @@
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Globalization;
 using ScalpFeedVendor.Feed;
 using TradingPlatform.BusinessLayer;
 using TradingPlatform.BusinessLayer.Chart;
@@ -21,10 +22,11 @@ namespace ScalpFeedIndicators;
 /// <param name="Flow">Show the tape's net buy/sell acceleration under the readout (FlowAcceleration).</param>
 /// <param name="FlowMark">Past this either way, the acceleration is in the side's colour, with an arrow.</param>
 /// <param name="FlowByAggression">Weigh each print by its aggression as well as its shares.</param>
+/// <param name="Ofi">Show the book's depth OFI over the last 10 seconds under the readout (DepthOfi).</param>
 internal sealed record DepthLadderLook(int Width, int Scale, (double Below, double Shares)[] Tiers, double VolumeMultiple, double FloatShare,
     double FaintSeconds, double FullSeconds, Color Bid, Color Ask, bool Sizes, double LeastSize,
     double SettleSeconds, bool Pulls, Color Pulled, bool Absorbing, Color Absorbed, bool Luld, Color LuldColour, float UsualLength, bool BookReadout,
-    double MedianSeconds, bool Flow, double FlowMark, bool FlowByAggression);
+    double MedianSeconds, bool Flow, double FlowMark, bool FlowByAggression, bool Ofi);
 
 /// <summary>The depth ladder's colour scales, as Key Moving Averages' setting stores them.</summary>
 internal static class DepthLadderScale
@@ -90,6 +92,7 @@ internal sealed class DepthLadderView(Indicator owner)
     private readonly BookBaseline usualBook = new();
     private readonly BookMedian medianBook = new();
     private readonly FlowAcceleration flow = new();
+    private readonly DepthOfi depthOfi = new();
     private const long BarsAfterMs = 10_000;
     private const long BarsSettledMs = 3_000;
     private const long BarsRetryMs = 15_000;
@@ -114,6 +117,7 @@ internal sealed class DepthLadderView(Indicator owner)
         this.usualBook.Clear();
         this.medianBook.Clear();
         this.flow.Clear();
+        this.depthOfi.Clear();
         Interlocked.Exchange(ref this.nextBarsMs, 0);
         this.barsReads = 0;
         if (chartSymbol == null)
@@ -275,6 +279,7 @@ internal sealed class DepthLadderView(Indicator owner)
             // (BookBaseline) is still kept, for the readout.
             long tick = Environment.TickCount64;
             this.usualBook.Sample(tick, bids, asks);
+            this.depthOfi.Book(tick, bids, asks);
             var usual = this.usualBook.Usual(tick);
             // Bars at least 5 pixels thick (your request, 2026-12-01): when a price step is fewer pixels than that, as on a
             // higher-priced stock's chart, neighbouring prices are added up into one bar, in round numbers of steps
@@ -350,14 +355,14 @@ internal sealed class DepthLadderView(Indicator owner)
                 if (settings.Pulls)
                     this.DrawPulls(graphics, converter, area, lengthOf, settings, height, tick);
                 // Under the ladder's last bid bar (your request, 2026-12-01), where a bid bar hangs from its price: the readout,
-                // then the tape's net acceleration (the same day), kept on the chart together.
+                // then the book's depth OFI and the tape's net acceleration (the same day), kept on the chart together.
                 bool readout = settings.BookReadout && usual.Near > 0;
-                if (readout || settings.Flow)
+                if (readout || settings.Ofi || settings.Flow)
                 {
                     float under = bidBars.Count > 0 ? (float)converter.GetChartY(bidBars[^1].Price) + height
                         : askBars.Count > 0 ? (float)converter.GetChartY(askBars[0].Price) : area.Bottom;
                     float line = graphics.MeasureString("Bids", this.bold).Height;
-                    float block = (readout ? line : 0) + (settings.Flow ? line : 0);
+                    float block = line * ((readout ? 1 : 0) + (settings.Ofi ? 1 : 0) + (settings.Flow ? 1 : 0));
                     float y = Math.Max(area.Top + 2, Math.Min(float.IsFinite(under) ? under + 3 : area.Bottom, area.Bottom - block - 2));
                     if (readout)
                     {
@@ -365,8 +370,14 @@ internal sealed class DepthLadderView(Indicator owner)
                         y += line;
                     }
 
+                    if (settings.Ofi)
+                    {
+                        this.DrawMeasure(graphics, area, y, "Depth OFI", this.depthOfi.Read(tick), "+0.0;-0.0;0.0", DepthOfi.BuyMark, DepthOfi.SellMark, settings);
+                        y += line;
+                    }
+
                     if (settings.Flow)
-                        this.DrawFlow(graphics, area, y, this.flow.Read(tick), settings);
+                        this.DrawMeasure(graphics, area, y, "Net accel", this.flow.Read(tick), "+0.00;-0.00;0.00", settings.FlowMark, -settings.FlowMark, settings);
                 }
                 this.shown = true;
             }
@@ -582,14 +593,15 @@ internal sealed class DepthLadderView(Indicator owner)
     }
 
     /// <summary>
-    /// The tape's net buy/sell acceleration (FlowAcceleration), right-aligned at y: "Net accel -1.10 ▼" in the ask's colour
-    /// past the mark one way, "+0.93 ▲" in the bid's the other, grey between, and a dash until there's enough tape.
+    /// One of the readings under the readout, right-aligned at y: the book's depth OFI (DepthOfi) or the tape's net
+    /// buy/sell acceleration (FlowAcceleration), as "Net accel -1.10 ▼" in the ask's colour past the selling mark,
+    /// "+0.93 ▲" in the bid's past the buying one, grey between, and a dash until there's enough to go by.
     /// </summary>
-    private void DrawFlow(Graphics graphics, Rectangle area, float y, double accel, DepthLadderLook settings)
+    private void DrawMeasure(Graphics graphics, Rectangle area, float y, string name, double value, string format, double buyMark, double sellMark, DepthLadderLook settings)
     {
-        bool buying = accel >= settings.FlowMark, selling = accel <= -settings.FlowMark;
-        string text = double.IsNaN(accel) ? "Net accel –"
-            : FormattableString.Invariant($"Net accel {accel:+0.00;-0.00;0.00}") + (buying ? " ▲" : selling ? " ▼" : "");
+        bool buying = value >= buyMark, selling = value <= sellMark;
+        string text = double.IsNaN(value) ? name + " –"
+            : name + " " + value.ToString(format, CultureInfo.InvariantCulture) + (buying ? " ▲" : selling ? " ▼" : "");
         using var brush = new SolidBrush(buying ? settings.Bid : selling ? settings.Ask : Color.FromArgb(200, 200, 200, 200));
         float width = graphics.MeasureString(text, this.bold).Width;
         graphics.DrawString(text, this.bold, brush, area.Right - width - 6, y);

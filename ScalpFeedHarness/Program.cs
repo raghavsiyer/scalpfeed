@@ -2734,6 +2734,29 @@ void RunDepthLadder()
     sellAccel.Clear();
     Check(double.IsNaN(sellAccel.Read(60_000)), "cleared for another stock");
 
+    // The book's depth OFI (your request, 2026-12-01), shown under the readout too.
+    DepthLadder.Row[] ofiBids = [new(10.03, 500), new(10.02, 300), new(10.01, 200), new(10.00, 1_000), new(9.99, 400)];
+    DepthLadder.Row[] ofiAsks = [new(10.04, 100), new(10.05, 900), new(10.06, 300), new(10.07, 200), new(10.08, 500)];
+    DepthLadder.Row[] moreBid = [new(10.03, 700), .. ofiBids[1..]];
+    DepthLadder.Row[] moreAsk = [new(10.04, 400), .. ofiAsks[1..]];
+    DepthLadder.Row[] upBids = ofiBids.Select(r => new DepthLadder.Row(Math.Round(r.Price + 0.01, 2), r.Shares)).ToArray();
+    DepthLadder.Row[] upAsks = ofiAsks.Select(r => new DepthLadder.Row(Math.Round(r.Price + 0.01, 2), r.Shares)).ToArray();
+    Check(DepthOfi.Flow(ofiBids, ofiAsks, ofiBids, ofiAsks) == 0 && DepthOfi.Flow(ofiBids, ofiAsks, moreBid, ofiAsks) == 200
+          && DepthOfi.Flow(ofiBids, ofiAsks, ofiBids, moreAsk) == -300,
+        "depth OFI: the same book is none, 200 more on the best bid +200, 300 more on the best ask -300");
+    Check(DepthOfi.Flow(ofiBids, ofiAsks, upBids, upAsks) == 4_400 && DepthOfi.Flow(upBids, upAsks, ofiBids, ofiAsks) == -4_400,
+        "the whole book a cent higher counts every level, 2,400 of bids and 2,000 of asks: +4,400, about two sides' depth; a cent lower -4,400");
+    var depthOfi = new DepthOfi();
+    depthOfi.Book(0, ofiBids, ofiAsks);
+    depthOfi.Book(5_000, moreBid, ofiAsks);
+    depthOfi.Book(6_000, ofiBids.Take(3).ToArray(), ofiAsks);
+    Check(double.IsNaN(depthOfi.Read(9_000)), "under 10 seconds of the book: nothing yet");
+    Check(Math.Abs(depthOfi.Read(10_000) - (200 / 2_250.0)) < 1e-9,
+        "then the last 10 seconds' 200 over a side's average depth, 2,200 then 2,300 (a book of 3 bid levels passed over): 0.09");
+    Check(depthOfi.Read(15_000) == 0, "and once that's over 10 seconds old, 0");
+    depthOfi.Clear();
+    Check(double.IsNaN(depthOfi.Read(60_000)), "cleared for another stock");
+
     // Logarithmic lengths with no top (your choice, 2026-12-01): the median at 20 px, each doubling another 20.
     Check(DepthLadder.LogLength(100, 100, 20) == 20 && DepthLadder.LogLength(200, 100, 20) == 40 && DepthLadder.LogLength(800, 100, 20) == 80
           && Math.Abs(DepthLadder.LogLength(10_000, 100, 20) - (20 * (1 + Math.Log2(100)))) < 1e-3 && DepthLadder.LogLength(40, 100, 20) == 0,

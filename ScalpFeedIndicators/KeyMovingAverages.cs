@@ -269,6 +269,11 @@ public sealed class KeyMovingAverages : Indicator
     [InputParameter("Depth ladder: net acceleration weighs prints by aggression", 157)]
     public bool DepthLadderFlowByAggression = true;
 
+    // The book's depth OFI over the last 10 seconds under the readout (your request, 2026-12-01), marked past its 5% most
+    // extreme on the ladder recordings that day (DepthOfi).
+    [InputParameter("Depth ladder: depth OFI, last 10 s (under the readout)", 158)]
+    public bool DepthLadderOfi = true;
+
     // 5 seconds (your choice, 2026-12-01, after 30 and then 10 on 11-30): half a 10-second bar of all trading. A new name
     // each time, so a workspace that saved an earlier default doesn't keep it.
     [InputParameter("Depth ladder full colour from (seconds to clear)", 142, 1, 600, 1, 0)]
@@ -638,7 +643,8 @@ public sealed class KeyMovingAverages : Indicator
                 Math.Clamp(this.DepthLadderMedianSeconds, 0, 600),
                 this.DepthLadderFlow,
                 Math.Clamp(this.DepthLadderFlowMark, 0.1, 5),
-                this.DepthLadderFlowByAggression));
+                this.DepthLadderFlowByAggression,
+                this.DepthLadderOfi));
             shown.Add("depth ladder");
         }
 
