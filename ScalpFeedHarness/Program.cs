@@ -1933,6 +1933,8 @@ async Task RunFloat()
         ["STALE"] = staleRow,
     };
     string[] unlisted = ["ZQZQX", "GONE"];
+    string[] universe = ["AAPL", "LISTA", "SVRE", "BRK.B", "LGHL", "XYZ"];
+    int failListAt = -1;
     var statistics = new ConcurrentDictionary<string, (int, string)>(StringComparer.OrdinalIgnoreCase);
     var arrived = new ConcurrentQueue<string>();
     const string ScreenerNotFound = """{"success":true,"data":{"alexandria":[{"provider":"stockanalysis-com","capability":"securities/stock_screener","creditsCost":5,"error":{"code":"not_found","message":"None of the requested symbols are listed.","status":404}}]}}""";
@@ -1952,14 +1954,7 @@ async Task RunFloat()
             return statistics.GetValueOrDefault(symbol, (200, NotFound));
         }
 
-        string[] asked = options["symbols"].AsArray().Select(s => (string)s).ToArray();
-        calls.Enqueue((capability, asked, options));
-        if (status != 200)
-            return (status, "{}");
-        var listed = asked.Where(s => !unlisted.Contains(s)).ToList();
-        if (listed.Count == 0)
-            return (200, ScreenerNotFound);
-        return (200, new JsonObject
+        string Rows(IEnumerable<string> listed, IEnumerable<string> missing, int? next) => new JsonObject
         {
             ["success"] = true,
             ["data"] = new JsonObject
@@ -1976,14 +1971,39 @@ async Task RunFloat()
                             ["symbol"] = s.ToUpperInvariant(),
                             ["data"] = JsonNode.Parse(rows.GetValueOrDefault(s, RowJson("1000000", "2000000", "500000", "4000000", "2"))),
                         }).ToArray()),
-                        ["missing_symbols"] = new JsonArray(asked.Except(listed).Select(s => (JsonNode)s).ToArray()),
-                        ["next_offset"] = null,
+                        ["missing_symbols"] = new JsonArray(missing.Select(s => (JsonNode)s).ToArray()),
+                        ["next_offset"] = next,
                     },
                 }),
             },
-        }.ToJsonString());
+        }.ToJsonString();
+
+        if (options["symbols"] is not JsonArray symbols)
+        {
+            // The whole list, two rows a page.
+            int offset = (int)options["offset"];
+            calls.Enqueue((capability, Array.Empty<string>(), options));
+            if (status != 200 || offset == failListAt)
+            {
+                failListAt = -1;
+                return (status == 200 ? 500 : status, "{}");
+            }
+
+            return (200, Rows(universe.Skip(offset).Take(2), [], offset + 2 < universe.Length ? offset + 2 : null));
+        }
+
+        string[] asked = symbols.Select(s => (string)s).ToArray();
+        calls.Enqueue((capability, asked, options));
+        if (status != 200)
+            return (status, "{}");
+        var listed = asked.Where(s => !unlisted.Contains(s)).ToList();
+        if (listed.Count == 0)
+            return (200, ScreenerNotFound);
+        return (200, Rows(listed, asked.Except(listed), null));
     }
 
+    // The list was fetched a moment ago, so the batches below are all there is until it's due again.
+    File.WriteAllText(Path.Combine(dir, FloatSource.StateFileName), $$"""{"listFetchedMs":{{new DateTimeOffset(now).ToUnixTimeMilliseconds()}}}""");
     using var floats = new FloatSource(arrived.Enqueue, cachePath, Send, () => key, () => now, Timeout.InfiniteTimeSpan);
     async Task Tick(TimeSpan after)
     {
@@ -2081,14 +2101,28 @@ async Task RunFloat()
         $"the next day a float found is still kept, and a stock not listed is asked about again ({string.Join(" ", calls.SelectMany(c => c.Symbols))})");
 
     calls.Clear();
-    now = now.AddDays(5.9);
+    now = now.AddDays(27.5);
     floats.Want("GDHG");
     await Tick(FloatSource.BatchAfter);
-    Check(calls.IsEmpty, "a float is kept for a week");
-    now = now.AddDays(0.2);
-    floats.Want("GDHG");
-    await Tick(FloatSource.BatchAfter);
-    Check(calls.Count == 1 && calls.Single().Symbols.SequenceEqual(["GDHG"]), "and fetched again after it");
+    Check(calls.IsEmpty, "with no split or offering, a float isn't fetched again four weeks on");
+
+    // When a kept float is due again (Thursday 2026-12-03 to the next Monday and on; the ET day counts).
+    var t = new DateTime(2026, 12, 3, 15, 0, 0, DateTimeKind.Utc);
+    var keptT = new FloatFacts("2026-12-03", 1_000_000, 2_000_000, 500_000, new DateTimeOffset(t).ToUnixTimeMilliseconds());
+    var friday = new DateTime(2026, 12, 4);
+    Check(!FloatSource.Due(keptT, null, false, t.AddDays(44.9)) && FloatSource.Due(keptT, null, false, t.AddDays(45)),
+        "a float is kept 45 days without a split or offering, for share issues with no 424B, then fetched again");
+    Check(FloatSource.Due(null, null, false, t) && FloatSource.Due(keptT with { Float = double.NaN, Day = "2026-12-02" }, null, false, t)
+          && !FloatSource.Due(keptT with { Float = double.NaN }, null, false, t),
+        "none kept is due, and one the site hasn't got is due the next day");
+    Check(FloatSource.Due(keptT, friday, false, t.AddDays(4)) && FloatSource.Due(keptT, friday, true, t.AddDays(4)),
+        "a split or offering dated after the day the float was fetched makes it due");
+    Check(!FloatSource.Due(keptT, t.Date, false, t.AddHours(2)) && FloatSource.Due(keptT, t.Date, false, t.AddDays(1)) && !FloatSource.Due(keptT, t.Date, true, t.AddDays(1)),
+        "one the same day: asked about again the next day, not the same one, and not once a fetch has seen it move the float");
+    var mondayFetch = keptT with { Day = "2026-12-07", FetchedMs = new DateTimeOffset(t.AddDays(4)).ToUnixTimeMilliseconds() };
+    Check(FloatSource.TradingDaysAfter(friday, new DateTime(2026, 12, 7)) == 1 && FloatSource.TradingDaysAfter(friday, new DateTime(2026, 12, 11)) == 5
+          && FloatSource.Due(mondayFetch, friday, false, t.AddDays(8)) && !FloatSource.Due(mondayFetch, friday, false, t.AddDays(11)),
+        "after Friday's filing, re-checks run to its 5th trading day (Friday the 11th) and stop on the 6th");
 
     // A likely ADS has its statistics page fetched too, for the short interest that counts the ADSs.
     calls.Clear();
@@ -2167,6 +2201,109 @@ async Task RunFloat()
     floats.Want("/ESZ6");
     await Tick(FloatSource.BatchAfter);
     Check(calls.IsEmpty && floats.Get("/ESZ6") is { Known: false }, "a symbol that isn't a plain ticker isn't sent, so it can't spoil a batch");
+
+    // The whole list, once every 30 days, page by page: two rows a page here.
+    string listDir = Path.Combine(dir, "list");
+    Directory.CreateDirectory(listDir);
+    string listCache = Path.Combine(listDir, "float-cache.json");
+    calls.Clear();
+    arrived.Clear();
+    var listStart = now;
+    using (var lister = new FloatSource(arrived.Enqueue, listCache, Send, () => key, () => now, Timeout.InfiniteTimeSpan))
+    {
+        foreach (var s in new[] { "LISTA", "BRK/B", "NEWLY", "SVRE" })
+            lister.Want(s);
+        await lister.TickAsync();
+        Check(calls.Select(c => (int)c.Options["offset"]).SequenceEqual([0, 2, 4])
+              && calls.All(c => c.Options["symbols"] == null && (int)c.Options["limit"] == 500 && c.Options["columns"].AsArray().Select(x => (string)x).SequenceEqual(["float", "sharesOut", "averageVolume"])),
+            $"never fetched, the whole list comes first, page by page until there's no next ({string.Join(" ", calls.Select(c => c.Options["offset"]))})");
+        var aapl = lister.Get("AAPL");
+        Check(aapl is { Known: true, Float: 1_000_000 } && aapl.FetchedMs == new DateTimeOffset(listStart).ToUnixTimeMilliseconds() && lister.Get("BRK/B") is { Known: true }
+              && lister.Get("LGHL") is { Known: false } && lister.Get("SVRE") == null,
+            "every stock on it is kept, stamped with when it started, a share class found by the site's name; a likely ADS is left out");
+        Check(FloatFacts.ReadCache(listCache).Count == 5 && arrived.Order().SequenceEqual(["BRK/B", "LISTA"]),
+            $"all of them in the file, and only the stocks quoted told ({string.Join(" ", arrived)})");
+
+        calls.Clear();
+        now += FloatSource.BatchAfter;
+        await lister.TickAsync();
+        Check(calls.Select(c => $"{c.Capability} {string.Join(",", c.Symbols)}").SequenceEqual(["securities/stock_screener NEWLY,SVRE", "securities/stock_statistics SVRE"]) && lister.Get("SVRE")?.Float < 2_150_000,
+            $"then one batch for the stocks quoted that it hasn't got: one listed since, and the ADS, with its statistics page ({string.Join("; ", calls.Select(c => $"{c.Capability} {string.Join(",", c.Symbols)}"))})");
+    }
+
+    calls.Clear();
+    var reopenedList = new FloatSource(null, listCache, Send, () => key, () => now, Timeout.InfiniteTimeSpan);
+    reopenedList.Want("AAPL");
+    now += TimeSpan.FromDays(29);
+    await reopenedList.TickAsync();
+    Check(calls.IsEmpty, "after a restart the list isn't asked for again within 30 days, nor a stock on it");
+    now += TimeSpan.FromDays(1);
+    failListAt = 2;
+    await reopenedList.TickAsync();
+    Check(calls.Select(c => (int)c.Options["offset"]).SequenceEqual([0, 2]), "30 days on it is, and a page that fails stops it");
+    now += TimeSpan.FromMinutes(5);
+    await reopenedList.TickAsync();
+    Check(calls.Count == 2, "for 10 minutes");
+    reopenedList.Dispose();
+    reopenedList = new FloatSource(null, listCache, Send, () => key, () => now, Timeout.InfiniteTimeSpan);
+    now += TimeSpan.FromMinutes(6);
+    await reopenedList.TickAsync();
+    reopenedList.Dispose();
+    var relisted = FloatFacts.ReadCache(listCache);
+    Check(calls.Select(c => (int)c.Options["offset"]).SequenceEqual([0, 2, 2, 4]) && relisted["AAPL"].FetchedMs == relisted["XYZ"].FetchedMs && relisted["AAPL"].FetchedMs > new DateTimeOffset(listStart).ToUnixTimeMilliseconds(),
+        $"then, after a restart too, it carries on from the page that failed, every row stamped with when that list started ({string.Join(" ", calls.Select(c => c.Options["offset"]))})");
+
+    // After a reverse split or offering: fetched again, then once a day for 5 trading days until the site shows it.
+    // Floats kept from Thursday 2026-12-03; EVS splits and EVO and EVW file offerings the Friday; EVN splits on the 21st.
+    string eventDir = Path.Combine(dir, "events");
+    Directory.CreateDirectory(eventDir);
+    string eventCache = Path.Combine(eventDir, "float-cache.json");
+    long thursdayMs = new DateTimeOffset(t).ToUnixTimeMilliseconds();
+    FloatFacts.WriteCache(eventCache, new[] { "EVS", "EVO", "EVW", "EVN" }.ToDictionary(s => s, _ => keptT));
+    File.WriteAllText(Path.Combine(eventDir, FloatSource.StateFileName), $$"""{"listFetchedMs":{{thursdayMs}}}""");
+    new ReverseSplits(thursdayMs, new Dictionary<string, IReadOnlyList<ReverseSplit>>
+    {
+        ["EVS"] = [new ReverseSplit(friday, "1:2")],
+        ["EVN"] = [new ReverseSplit(new DateTime(2026, 12, 21), "1:10")],
+    }).Write(Path.Combine(eventDir, ReverseSplits.FileName));
+    new Offerings(thursdayMs, true, new Dictionary<string, IReadOnlyList<DateTime>>
+    {
+        ["EVO"] = [friday],
+        ["EVW"] = [new DateTime(2026, 11, 2), friday],
+    }).Write(Path.Combine(eventDir, Offerings.FileName));
+    rows["EVS"] = RowJson("500000", "1000000", "500000", "4000000", "8");
+    var ev = new FloatSource(arrived.Enqueue, eventCache, Send, () => key, () => now, Timeout.InfiniteTimeSpan);
+    async Task<string> OnDay(DateTime at)
+    {
+        now = at;
+        calls.Clear();
+        foreach (var s in new[] { "EVS", "EVO", "EVW", "EVN" })
+            ev.Want(s);
+        now += FloatSource.BatchAfter;
+        await ev.TickAsync();
+        return string.Join(" ", calls.SelectMany(c => c.Symbols).Order());
+    }
+
+    var monday = new DateTime(2026, 12, 7, 15, 0, 0, DateTimeKind.Utc);
+    string got = await OnDay(monday);
+    Check(got == "EVO EVS EVW", $"on Monday, each with a split or offering after its float was fetched is fetched again, one split still to come not ({got})");
+    Check(ev.Get("EVS") is { Float: 500_000, SharesOut: 1_000_000 } && ev.Get("EVO") is { Float: 1_000_000 }, "EVS's float has moved; EVO's not yet");
+    got = await OnDay(monday.AddHours(1));
+    Check(got == "", $"none is asked about twice in a day ({got})");
+    got = await OnDay(monday.AddDays(1));
+    Check(got == "EVO EVW", $"Tuesday, those whose float hasn't moved are asked about again; EVS's has, so it isn't ({got})");
+    ev.Dispose();
+    ev = new FloatSource(arrived.Enqueue, eventCache, Send, () => key, () => now, Timeout.InfiniteTimeSpan);
+    rows["EVO"] = RowJson("3000000", "4000000", "500000", "4000000", "2");
+    got = await OnDay(monday.AddDays(2));
+    Check(got == "EVO EVW" && ev.Get("EVO") is { Float: 3_000_000, SharesOut: 4_000_000 }, $"Wednesday the same, after a restart too, and EVO's float moves ({got})");
+    got = await OnDay(monday.AddDays(3));
+    Check(got == "EVW", $"Thursday EVO isn't asked about any more ({got})");
+    got = await OnDay(monday.AddDays(4));
+    Check(got == "EVW", $"Friday, the 5th trading day after the filing, EVW still is ({got})");
+    got = await OnDay(monday.AddDays(7));
+    Check(got == "", $"and from the 6th it isn't, moved or not ({got})");
+    ev.Dispose();
 
     var lghl = new FloatFacts("2026-11-19", double.NaN, 46_143, 651_637, ms);
     Check(lghl.Describe() == "no float on stockanalysis.com" && new FloatFacts("2026-11-19", double.NaN, double.NaN, double.NaN, ms).Describe() == "not on stockanalysis.com",

@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Globalization;
 using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
@@ -8,22 +9,27 @@ using System.Text.RegularExpressions;
 namespace ScalpFeedVendor.Feed;
 
 /// <summary>
-/// Fetches each symbol's float from stockanalysis.com through Firecrawl (your choice, 2026-11-16) when it's quoted
-/// (a Watchlist row, chart or DOM), in the background, and keeps it in float-cache.json. tastytrade has no float, and
-/// its share counts are stale. Since 2026-11-30 the stocks quoted within 30 seconds of the first go in one call to the
-/// site's stock screener, 5 Firecrawl credits for up to 500 stocks; the statistics page, asked one stock at a time
-/// before, cost 5 credits a stock (830 credits from 2026-11-19 to 11-30), and the free plan has 1,000 a month. A float
-/// is kept for a week (your choice, 2026-11-16): floats change slowly, apart from offerings. A stock the screener
-/// doesn't list is kept as not on the site and asked about again the next day. One whose float and share count look like
-/// the ordinary shares behind ADSs (FloatFacts.MaybeOrdinaryShares, SVRE) has its statistics page fetched as well, 5
-/// credits more, for the short interest that counts the ADSs (FloatFacts.AdsScale).
+/// Each stock's float, from stockanalysis.com's stock screener through Firecrawl (your choice, 2026-11-16), kept in
+/// float-cache.json for the Float column; tastytrade has no float, and its share counts are stale. Firecrawl's free plan
+/// has 1,000 credits a month, and a screener call costs 5, for up to 500 stocks. So (your choice, 2026-11-30):
+/// - Every US-listed stock's float comes once every 30 days, the whole screener page by page (5,576 stocks in 12 pages,
+///   60 credits, that day). 159 of the 166 floats fetched one by one from 2026-11-19 to 11-30 were first looks.
+/// - A float kept stays good until the stock has a reverse split (split-cache.json) or files an offering (424B4 or
+///   424B5, offerings-cache.json) dated after the day it was fetched, or it's 45 days old, for share issues with no 424B
+///   (notes converted, resales). The site can be days behind a filing, so for 5 trading days after one a stock quoted
+///   is asked about again once a day, until its float or share count moves from what was kept before.
+/// - A stock quoted whose float isn't kept, or is due again, goes in one call with the others quoted within 30 seconds.
+///   One the screener doesn't list is asked about again the next day.
+/// - One whose float and share count look like the ordinary shares behind ADSs (FloatFacts.MaybeOrdinaryShares, SVRE)
+///   is left out of the list, and when quoted has its statistics page fetched too, 5 credits, for the short interest
+///   that counts the ADSs (FloatFacts.AdsScale).
 /// The key is yours, in firecrawl.json, and stays out of the log. momo-algo looks floats up the same way and shares the
 /// file (2026-11-18, its market_data/firecrawl_float.py), so the cache is read again when the file changes, and each
-/// write merges with what's on disk, newest per symbol, rather than dropping the bot's.
-/// A stock quoted while there's no key, or while fetches are paused (rate limited, out of credits), or whose batch
-/// failed, keeps waiting and goes in a later batch without being quoted again: a stock is only asked for when first
-/// quoted, so on 2026-11-19 SEAT, quoted before the key was in, never got its float, and the rows queued behind a rate
-/// limit were dropped.
+/// write merges with what's on disk, newest per symbol, rather than dropping the bot's. When the list was last fetched,
+/// and the stocks being watched after a filing, are in float-list.json beside it.
+/// A stock quoted while there's no key, or while fetches are paused (rate limited, out of credits), or whose call failed,
+/// keeps waiting and goes in a later batch without being quoted again: a stock is only asked for when it's quoted, so on
+/// 2026-11-19 SEAT, quoted before the key was in, never got its float.
 /// </summary>
 internal sealed class FloatSource : IDisposable
 {
@@ -31,19 +37,32 @@ internal sealed class FloatSource : IDisposable
 
     public const string Endpoint = "https://api.firecrawl.dev/v2/scrape";
 
+    public const string StateFileName = "float-list.json";
+
     /// <summary>The most stocks in one screener call: its most rows a page.</summary>
     public const int BatchSize = 500;
+
+    /// <summary>How many trading days after a split or offering a stock is asked about again, once a day.</summary>
+    public const int RecheckTradingDays = 5;
+
+    /// <summary>A list longer than this many rows is something wrong: the US market had 5,576 stocks in 2026.</summary>
+    public const int MostListRows = 20_000;
 
     /// <summary>How long the first stock quoted waits for others to go in the same call.</summary>
     public static readonly TimeSpan BatchAfter = TimeSpan.FromSeconds(30);
 
-    /// <summary>How long the stocks of a failed call wait before they're asked for again.</summary>
+    /// <summary>How long the stocks of a failed call, or the rest of a list cut short, wait before they're asked for again.</summary>
     public static readonly TimeSpan RetryAfterFailure = TimeSpan.FromMinutes(10);
 
-    /// <summary>How long a float found is kept before it's fetched again.</summary>
-    public static readonly TimeSpan KeepFound = TimeSpan.FromDays(7);
+    /// <summary>How often the whole list comes.</summary>
+    public static readonly TimeSpan ListEvery = TimeSpan.FromDays(30);
+
+    /// <summary>How old a float can get without a split or offering before it's fetched again.</summary>
+    public static readonly TimeSpan MostAge = TimeSpan.FromDays(45);
 
     private static readonly TimeSpan TickEvery = TimeSpan.FromSeconds(5);
+
+    private static readonly string[] Columns = ["float", "sharesOut", "averageVolume"];
 
     // A ticker as the site writes it (BRK.B). Anything else is taken as not on the site without asking, so it can't
     // spoil the call for the rest of its batch.
@@ -52,11 +71,18 @@ internal sealed class FloatSource : IDisposable
     /// <summary>The HTTP status and body of one POST of this JSON with this key.</summary>
     public delegate Task<(int Status, string Body)> Send(string key, string json, CancellationToken ct);
 
+    // By the symbol quoted for a stock fetched on its own (BRK/B), by the site's for one from the list (BRK.B).
     private readonly ConcurrentDictionary<string, FloatFacts> cache;
 
     // Each stock waiting, with when it's due: 30 seconds after it was first quoted, or 10 minutes after its call failed.
     // A batch goes when the first is due, and takes every stock waiting then.
     private readonly ConcurrentDictionary<string, DateTime> pending = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, byte> wanted = new(StringComparer.OrdinalIgnoreCase);
+
+    // By the site's symbol: the stocks asked about since a split or offering, with their float and share count before.
+    private readonly ConcurrentDictionary<string, Watch> watches = new(StringComparer.OrdinalIgnoreCase);
+    private readonly WatchedFile<ReverseSplits> splits;
+    private readonly WatchedFile<Offerings> offerings;
     private readonly Timer timer;
     private readonly CancellationTokenSource stop = new();
     private readonly HttpClient http;
@@ -64,23 +90,35 @@ internal sealed class FloatSource : IDisposable
     private readonly Func<string> readKey;
     private readonly Func<DateTime> utcNow;
     private readonly string cachePath;
+    private readonly string statePath;
     private readonly Action<string> arrived;
     private readonly object fileGate = new();
     private DateTime pausedUntilUtc;
+    private DateTime listRetryAtUtc;
     private bool keyMissingLogged;
     private int working;
     private DateTime fileTimeUtc;
+    private long listFetchedMs;
+
+    // A list under way: when it started, which every row of it is stamped with, and the row it's got to.
+    private long listStartedMs;
+    private int listOffset;
 
     // Null to look at the file next time, whenever that is. It was long.MinValue until 2026-11-24, and now minus that
     // overflows to a negative number, so what the bot wrote went unseen until the first fetch here.
     private long? fileCheckedMs;
 
-    /// <param name="arrived">Called from the background with a symbol whose facts just came in.</param>
+    /// <param name="arrived">Called from the background with a symbol quoted whose facts just came in.</param>
+    /// <param name="cachePath">float-cache.json; the split, offering and list files are looked for beside it.</param>
     /// <param name="tickEvery">The harness passes Timeout.InfiniteTimeSpan and calls TickAsync itself.</param>
     public FloatSource(Action<string> arrived, string cachePath = null, Send send = null, Func<string> readKey = null, Func<DateTime> utcNow = null, TimeSpan? tickEvery = null)
     {
         this.arrived = arrived;
         this.cachePath = cachePath ?? FloatFacts.CachePath;
+        string dir = Path.GetDirectoryName(Path.GetFullPath(this.cachePath))!;
+        this.statePath = Path.Combine(dir, StateFileName);
+        this.splits = new WatchedFile<ReverseSplits>(Path.Combine(dir, ReverseSplits.FileName), ReverseSplits.Read);
+        this.offerings = new WatchedFile<Offerings>(Path.Combine(dir, Offerings.FileName), Offerings.Read);
         this.cache = new(FloatFacts.ReadCache(this.cachePath), StringComparer.OrdinalIgnoreCase);
         this.fileTimeUtc = File.Exists(this.cachePath) ? File.GetLastWriteTimeUtc(this.cachePath) : default;
         this.utcNow = utcNow ?? (() => DateTime.UtcNow);
@@ -92,6 +130,7 @@ internal sealed class FloatSource : IDisposable
         }
 
         this.send = send;
+        this.ReadState();
         var every = tickEvery ?? TickEvery;
         this.timer = new Timer(_ => _ = this.TickAsync(), null, every, every);
     }
@@ -99,8 +138,23 @@ internal sealed class FloatSource : IDisposable
     /// <summary>The facts kept for the symbol, however old, or null.</summary>
     public FloatFacts Get(string symbol)
     {
+        if (string.IsNullOrEmpty(symbol))
+            return null;
+
         this.Reload(force: false);
-        return this.cache.GetValueOrDefault(symbol);
+        return this.Kept(symbol);
+    }
+
+    /// <summary>The newer of what's kept under the symbol quoted and under the site's name for it.</summary>
+    private FloatFacts Kept(string symbol)
+    {
+        var mine = this.cache.GetValueOrDefault(symbol);
+        string site = FloatFacts.SiteSymbol(symbol);
+        if (site.Equals(symbol, StringComparison.OrdinalIgnoreCase))
+            return mine;
+
+        var listed = this.cache.GetValueOrDefault(site);
+        return mine == null || (listed != null && listed.FetchedMs > mine.FetchedMs) ? listed : mine;
     }
 
     /// <summary>
@@ -129,28 +183,86 @@ internal sealed class FloatSource : IDisposable
         }
     }
 
-    /// <summary>Puts the stock in the next batch unless its facts are fresh or it's already waiting.</summary>
+    /// <summary>Puts the stock in the next batch if its facts aren't kept or are due again (Due).</summary>
     public void Want(string symbol)
     {
         if (string.IsNullOrEmpty(symbol))
             return;
 
+        this.wanted.TryAdd(symbol, 0);
         var now = this.utcNow();
         this.Reload(force: false);
-        if (this.cache.TryGetValue(symbol, out var facts) && Fresh(facts, now))
-            return;
-        this.pending.TryAdd(symbol, now + BatchAfter);
+        if (this.Due(symbol, now))
+            this.pending.TryAdd(symbol, now + BatchAfter);
     }
 
-    /// <summary>A float found is good for a week; that the site hasn't got a symbol, until the next day.</summary>
-    public static bool Fresh(FloatFacts facts, DateTime utc) =>
-        facts.Known
-            ? utc - DateTimeOffset.FromUnixTimeMilliseconds(facts.FetchedMs).UtcDateTime < KeepFound
-            : facts.Day == FloatFacts.DayOf(utc);
+    /// <summary>
+    /// Whether kept facts are due to be fetched again: none kept; not on the site, and not asked about today; 45 days
+    /// old; a split or offering (the last, by Eastern day, not one still to come) after the day they were fetched; or one
+    /// in the last 5 trading days whose effect hasn't been seen on the site, when they weren't fetched today.
+    /// </summary>
+    /// <param name="seen">Whether a fetch since that split or offering moved the float or share count.</param>
+    public static bool Due(FloatFacts kept, DateTime? lastEvent, bool seen, DateTime utc)
+    {
+        if (kept == null)
+            return true;
+
+        string today = FloatFacts.DayOf(utc);
+        if (!kept.Known)
+            return kept.Day != today;
+
+        var fetchedUtc = DateTimeOffset.FromUnixTimeMilliseconds(kept.FetchedMs).UtcDateTime;
+        if (utc - fetchedUtc >= MostAge)
+            return true;
+        if (lastEvent is not DateTime e)
+            return false;
+
+        var fetchedDay = Day(FloatFacts.DayOf(fetchedUtc));
+        var todayDay = Day(today);
+        if (e.Date > fetchedDay)
+            return true;
+
+        return !seen && fetchedDay < todayDay && TradingDaysAfter(e, todayDay) <= RecheckTradingDays;
+    }
+
+    /// <summary>Weekdays after the first day up to the second, counted no further than one past RecheckTradingDays.</summary>
+    public static int TradingDaysAfter(DateTime from, DateTime to)
+    {
+        int n = 0;
+        for (var d = from.Date.AddDays(1); d <= to.Date && n <= RecheckTradingDays; d = d.AddDays(1))
+        {
+            if (d.DayOfWeek is not (DayOfWeek.Saturday or DayOfWeek.Sunday))
+                n++;
+        }
+
+        return n;
+    }
+
+    private bool Due(string symbol, DateTime now)
+    {
+        var kept = this.Kept(symbol);
+        var last = kept is { Known: true } ? this.LastEvent(symbol, Day(FloatFacts.DayOf(now))) : null;
+        bool seen = last is DateTime e && this.watches.TryGetValue(FloatFacts.SiteSymbol(symbol), out var watch) && watch.Event == e && watch.Done;
+        return Due(kept, last, seen, now);
+    }
+
+    /// <summary>The day of the stock's last reverse split or offering filing up to this day, or null.</summary>
+    private DateTime? LastEvent(string symbol, DateTime today)
+    {
+        DateTime? last = null;
+        foreach (var day in this.splits.Value.Of(symbol).Select(s => s.Day.Date).Concat(this.offerings.Value.Of(symbol).Select(d => d.Date)))
+        {
+            if (day <= today && (last == null || day > last))
+                last = day;
+        }
+
+        return last;
+    }
 
     /// <summary>
-    /// Sends the batch once its first stock is due, with every stock then waiting, the earliest due first, up to 500.
-    /// Nothing while there's no key or fetches are paused. One at a time; the timer calls it every 5 seconds.
+    /// The whole list when it's 30 days old (or carrying on with one cut short), else the batch once its first stock is
+    /// due, with every stock then waiting, the earliest due first, up to 500. Nothing while there's no key or fetches are
+    /// paused. One at a time; the timer calls it every 5 seconds.
     /// </summary>
     public async Task TickAsync()
     {
@@ -161,7 +273,11 @@ internal sealed class FloatSource : IDisposable
         List<string> batch = null;
         try
         {
-            if (this.stop.IsCancellationRequested || now < this.pausedUntilUtc || !this.pending.Values.Any(due => due <= now))
+            if (this.stop.IsCancellationRequested || now < this.pausedUntilUtc)
+                return;
+
+            bool listDue = now >= this.listRetryAtUtc && now - DateTimeOffset.FromUnixTimeMilliseconds(Interlocked.Read(ref this.listFetchedMs)).UtcDateTime >= ListEvery;
+            if (!listDue && !this.pending.Values.Any(due => due <= now))
                 return;
 
             string key = this.readKey();
@@ -175,13 +291,19 @@ internal sealed class FloatSource : IDisposable
 
             this.keyMissingLogged = false;
             Log.AddSecret(key);
+            if (listDue)
+            {
+                await this.FetchListAsync(key, now).ConfigureAwait(false);
+                return;
+            }
+
             this.Reload(force: false);
             batch = [];
             foreach (var (symbol, _) in this.pending.OrderBy(p => p.Value).ThenBy(p => p.Key, StringComparer.OrdinalIgnoreCase))
             {
-                if (this.cache.TryGetValue(symbol, out var facts) && Fresh(facts, now))
+                if (!this.Due(symbol, now))
                 {
-                    // The bot fetched it meanwhile.
+                    // The bot fetched it meanwhile, or the list brought it.
                     this.pending.TryRemove(symbol, out _);
                     this.Tell(symbol);
                 }
@@ -199,11 +321,16 @@ internal sealed class FloatSource : IDisposable
             if (this.stop.IsCancellationRequested)
                 return;
 
-            // Whatever went wrong, the batch isn't asked for again at once: each call costs credits.
+            // Whatever went wrong, nothing is asked for again at once: each call costs credits.
             if (batch?.Where(this.pending.ContainsKey).ToList() is { Count: > 0 } left)
+            {
                 this.Failed(left, ex.GetBaseException().Message);
+            }
             else
+            {
+                this.listRetryAtUtc = this.utcNow() + RetryAfterFailure;
                 Log.Info($"[float] {Log.Scrub(ex.GetBaseException().Message)}");
+            }
         }
         finally
         {
@@ -216,6 +343,122 @@ internal sealed class FloatSource : IDisposable
         this.stop.Cancel();
         this.timer.Dispose();
         this.http?.Dispose();
+    }
+
+    /// <summary>
+    /// Every stock on the screener, a page of 500 at a time from where the last one stopped, each page written as it
+    /// comes, all stamped with when the list started. Likely ADSs are left out. A page that fails or is paused stops it,
+    /// to carry on from there after the pause or 10 minutes; only the stocks quoted are told.
+    /// </summary>
+    private async Task FetchListAsync(string key, DateTime now)
+    {
+        if (this.listStartedMs == 0)
+        {
+            this.listStartedMs = new DateTimeOffset(now).ToUnixTimeMilliseconds();
+            this.listOffset = 0;
+        }
+
+        long startedMs = this.listStartedMs;
+        string day = FloatFacts.DayOf(DateTimeOffset.FromUnixTimeMilliseconds(startedMs).UtcDateTime);
+        int pages = 0, credits = 0, stocks = 0;
+        var ads = new List<string>();
+        string stopped = null;
+        while (stopped == null)
+        {
+            var answer = await this.CallAsync(key, "securities/stock_screener", new JsonObject
+            {
+                ["columns"] = new JsonArray(Columns.Select(c => (JsonNode)c).ToArray()),
+                ["limit"] = BatchSize,
+                ["offset"] = this.listOffset,
+            }).ConfigureAwait(false);
+            credits += answer.Credits;
+            if (answer.Outcome == Outcome.Paused)
+            {
+                stopped = "paused";
+                break;
+            }
+
+            if (answer.Outcome != Outcome.Ok)
+            {
+                this.listRetryAtUtc = this.utcNow() + RetryAfterFailure;
+                stopped = answer.Why ?? "no rows";
+                break;
+            }
+
+            pages++;
+            var page = new Dictionary<string, FloatFacts>(StringComparer.OrdinalIgnoreCase);
+            foreach (var row in answer.Data["rows"]?.AsArray() ?? [])
+            {
+                if ((string)row?["symbol"] is not { Length: > 0 } symbol)
+                    continue;
+
+                if (FloatFacts.MaybeOrdinaryShares(row["data"]))
+                    ads.Add(symbol);
+                else
+                    page[symbol] = FloatFacts.FromScreener(row["data"], day, startedMs);
+            }
+
+            stocks += page.Count;
+            lock (this.fileGate)
+            {
+                // Anything the bot wrote since we last looked goes into the file too, not over it, and a fetch here newer
+                // than the list (one asked for while it came) stays.
+                this.fileCheckedMs = null;
+                this.Reload(force: true);
+                foreach (var (symbol, facts) in page)
+                {
+                    if (!this.cache.TryGetValue(symbol, out var old) || old.FetchedMs < startedMs)
+                        this.cache[symbol] = facts;
+                }
+
+                FloatFacts.WriteCache(this.cachePath, this.cache);
+                this.fileTimeUtc = File.GetLastWriteTimeUtc(this.cachePath);
+                int? next = (int?)answer.Data["next_offset"];
+                if (next is int more && more > this.listOffset && more < MostListRows)
+                {
+                    this.listOffset = more;
+                }
+                else
+                {
+                    if (next != null)
+                        Log.Info($"[float] the list went on past row {this.listOffset:#,0} (next {next}), so it's taken as done");
+                    Interlocked.Exchange(ref this.listFetchedMs, startedMs);
+                    this.listStartedMs = 0;
+                    this.listOffset = 0;
+                    stopped = "";
+                }
+
+                this.SaveState(now);
+            }
+
+            this.TellListed(page.Keys, now);
+        }
+
+        string left = ads.Count == 0 ? ""
+            : $"; {ads.Count} left out as likely ADSs counted in ordinary shares ({string.Join(", ", ads.Take(8))}{(ads.Count > 8 ? ", ..." : "")}), fetched one by one when quoted";
+        if (stopped == "")
+        {
+            Log.Info($"[float] {stocks:#,0} stocks' floats from the screener's whole list in {pages} page{(pages == 1 ? "" : "s")}, {credits} credits{left}; the list is asked for again in {ListEvery.TotalDays:0} days");
+        }
+        else
+        {
+            string when = stopped == "paused" ? "once the pause is over" : $"in {RetryAfterFailure.TotalMinutes:0} minutes";
+            Log.Info($"[float] the screener's whole list stopped at row {this.listOffset:#,0}, {stocks:#,0} stocks in {pages} page{(pages == 1 ? "" : "s")} this time, {credits} credits{left}; it carries on from there {when}: {Log.Scrub(stopped)}");
+        }
+    }
+
+    /// <summary>The stocks quoted among those just in from the list: their rows can show the float.</summary>
+    private void TellListed(IEnumerable<string> siteSymbols, DateTime now)
+    {
+        var inNow = new HashSet<string>(siteSymbols, StringComparer.OrdinalIgnoreCase);
+        foreach (string symbol in this.wanted.Keys)
+        {
+            if (!inNow.Contains(FloatFacts.SiteSymbol(symbol)))
+                continue;
+            if (this.pending.ContainsKey(symbol) && !this.Due(symbol, now))
+                this.pending.TryRemove(symbol, out _);
+            this.Tell(symbol);
+        }
     }
 
     /// <summary>
@@ -256,7 +499,7 @@ internal sealed class FloatSource : IDisposable
             var answer = await this.CallAsync(key, "securities/stock_screener", new JsonObject
             {
                 ["symbols"] = new JsonArray(asked.Keys.Select(s => (JsonNode)s).ToArray()),
-                ["columns"] = new JsonArray("float", "sharesOut", "averageVolume"),
+                ["columns"] = new JsonArray(Columns.Select(c => (JsonNode)c).ToArray()),
                 ["limit"] = BatchSize,
             }).ConfigureAwait(false);
             screenerCalls++;
@@ -319,6 +562,7 @@ internal sealed class FloatSource : IDisposable
             }
         }
 
+        var notes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         if (found.Count > 0)
         {
             lock (this.fileGate)
@@ -327,9 +571,16 @@ internal sealed class FloatSource : IDisposable
                 this.fileCheckedMs = null;
                 this.Reload(force: true);
                 foreach (var (symbol, facts) in found)
+                {
+                    var before = this.Kept(symbol);
                     this.cache[symbol] = facts;
+                    if (facts.Known)
+                        notes[symbol] = this.Note(symbol, before, facts, now);
+                }
+
                 FloatFacts.WriteCache(this.cachePath, this.cache);
                 this.fileTimeUtc = File.GetLastWriteTimeUtc(this.cachePath);
+                this.SaveState(now);
             }
         }
 
@@ -337,7 +588,7 @@ internal sealed class FloatSource : IDisposable
         {
             this.pending.TryRemove(symbol, out _);
             Log.Info($"[float] {symbol} {facts.Describe()}" + (facts.Known
-                ? $", shares outstanding {FloatFacts.Shares(facts.SharesOut)}, 20-day volume {FloatFacts.Shares(facts.AverageVolume)}"
+                ? $", shares outstanding {FloatFacts.Shares(facts.SharesOut)}, 20-day volume {FloatFacts.Shares(facts.AverageVolume)}{notes.GetValueOrDefault(symbol)}"
                 : ""));
         }
 
@@ -352,9 +603,43 @@ internal sealed class FloatSource : IDisposable
             this.Tell(symbol);
     }
 
+    /// <summary>
+    /// Keeps track, in the file gate, of a stock fetched in the 5 trading days after a split or offering: what it had
+    /// before, from the first fetch since, and whether a fetch has moved the float or share count from that. What the
+    /// log says about it, or nothing.
+    /// </summary>
+    private string Note(string symbol, FloatFacts before, FloatFacts after, DateTime now)
+    {
+        string site = FloatFacts.SiteSymbol(symbol);
+        var today = Day(FloatFacts.DayOf(now));
+        if (this.LastEvent(symbol, today) is not DateTime e || TradingDaysAfter(e, today) > RecheckTradingDays)
+        {
+            this.watches.TryRemove(site, out _);
+            return "";
+        }
+
+        if (!this.watches.TryGetValue(site, out var watch) || watch.Event != e)
+        {
+            var from = before ?? after;
+            watch = new Watch(e, from.Float, from.SharesOut, false);
+        }
+
+        bool moved = !(Same(after.Float, watch.Float) && Same(after.SharesOut, watch.SharesOut));
+        this.watches[site] = watch = watch with { Done = watch.Done || moved };
+        return watch.Done
+            ? $" (split or offering {e:yyyy-MM-dd}: moved from {FloatFacts.Shares(watch.Float)} float, {FloatFacts.Shares(watch.SharesOut)} shares)"
+            : TradingDaysAfter(e, today) < RecheckTradingDays ? $" (split or offering {e:yyyy-MM-dd}: not on the site yet, asked about again next trading day)"
+            : $" (split or offering {e:yyyy-MM-dd}: not on the site after {RecheckTradingDays} trading days, so not asked about again)";
+    }
+
+    private static bool Same(double a, double b) => (double.IsNaN(a) && double.IsNaN(b)) || a == b;
+
     private enum Outcome { Ok, NotFound, Paused, Failed }
 
     private readonly record struct Answer(Outcome Outcome, JsonNode Data, int Credits, string Why);
+
+    /// <summary>A stock asked about since a split or offering on this day, with its float and share count from before.</summary>
+    private sealed record Watch(DateTime Event, double Float, double SharesOut, bool Done);
 
     /// <summary>One call to a stockanalysis.com capability; a pause where Firecrawl calls for one.</summary>
     private async Task<Answer> CallAsync(string key, string capability, JsonObject options)
@@ -440,6 +725,71 @@ internal sealed class FloatSource : IDisposable
             Log.Info($"[float] telling the connection about {symbol}: {Log.Scrub(ex.GetBaseException().Message)}");
         }
     }
+
+    /// <summary>float-list.json: when the list last came, a list under way, and the stocks being watched after a filing.</summary>
+    private void ReadState()
+    {
+        try
+        {
+            if (!File.Exists(this.statePath))
+                return;
+
+            var root = JsonNode.Parse(File.ReadAllText(this.statePath));
+            this.listFetchedMs = (long?)root?["listFetchedMs"] ?? 0;
+            this.listStartedMs = (long?)root?["listStartedMs"] ?? 0;
+            this.listOffset = this.listStartedMs == 0 ? 0 : (int?)root?["listOffset"] ?? 0;
+            foreach (var (site, node) in root?["watch"] as JsonObject ?? new JsonObject())
+            {
+                if (node != null && DateTime.TryParseExact((string)node["event"], "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var e))
+                    this.watches[site] = new Watch(e, Number(node["float"]), Number(node["sharesOut"]), (bool?)node["done"] ?? false);
+            }
+        }
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException or IOException or FormatException)
+        {
+            Log.Info($"[float] {this.statePath} unreadable, so the list is asked for again: {Log.Scrub(ex.Message)}");
+            this.listFetchedMs = this.listStartedMs = 0;
+            this.listOffset = 0;
+            this.watches.Clear();
+        }
+    }
+
+    /// <summary>In the file gate. Watches whose 5 trading days are over are dropped.</summary>
+    private void SaveState(DateTime now)
+    {
+        var today = Day(FloatFacts.DayOf(now));
+        var watch = new JsonObject();
+        foreach (var (site, w) in this.watches.OrderBy(p => p.Key, StringComparer.OrdinalIgnoreCase))
+        {
+            if (TradingDaysAfter(w.Event, today) > RecheckTradingDays)
+            {
+                this.watches.TryRemove(site, out _);
+                continue;
+            }
+
+            watch[site] = new JsonObject
+            {
+                ["event"] = w.Event.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+                ["float"] = Finite(w.Float),
+                ["sharesOut"] = Finite(w.SharesOut),
+                ["done"] = w.Done,
+            };
+        }
+
+        var root = new JsonObject
+        {
+            ["listFetchedMs"] = Interlocked.Read(ref this.listFetchedMs),
+            ["listStartedMs"] = this.listStartedMs,
+            ["listOffset"] = this.listOffset,
+            ["watch"] = watch,
+        };
+        CacheFile.Replace(this.statePath, root.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+    }
+
+    private static DateTime Day(string day) => DateTime.ParseExact(day, "yyyy-MM-dd", CultureInfo.InvariantCulture);
+
+    private static double Number(JsonNode node) => node is JsonValue v && v.TryGetValue(out double d) ? d : double.NaN;
+
+    private static JsonNode Finite(double d) => double.IsFinite(d) ? JsonValue.Create(d) : null;
 
     private Task<(int, string)> PostAsync(string key, string json, CancellationToken ct) => Post(this.http, key, json, ct);
 
