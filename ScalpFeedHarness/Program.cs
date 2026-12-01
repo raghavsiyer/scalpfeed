@@ -299,6 +299,9 @@ switch (args[0])
     case "competing":
         await RunCompetingRetry();
         break;
+    case "feedrecord":
+        RunFeedRecord();
+        break;
     case "depthladder":
         RunDepthLadder();
         break;
@@ -6357,6 +6360,65 @@ async Task RunLive(string[] symbols, int seconds)
     Check(FeedHealth.SilenceLimit(et(12, 0, 7)) == null, "Saturday off");
     Check(FeedHealth.SilenceLimit(et(19, 0, 8)) == null, "Sunday before 8 PM ET off");
     Check(FeedHealth.SilenceLimit(et(21, 0, 6)) == null, "Friday after 8 PM ET off");
+}
+
+void RunFeedRecord()
+{
+    // The plugin's feed recorder beside the ladder's recordings (your request, 2026-12-01).
+    string dir = Path.Combine(Path.GetTempPath(), "scalpfeed-feedrecord-" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(dir);
+    string was = FeedRecorder.Dir;
+    // Read as Python or Notepad would, alongside the recorder still writing.
+    static string[] Shared(string path)
+    {
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+        using var reader = new StreamReader(stream);
+        return reader.ReadToEnd().Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries);
+    }
+
+    try
+    {
+        FeedRecorder.Dir = dir;
+        FeedRecorder.Check();
+        Check(!FeedRecorder.On, "without the trigger file: off");
+        FeedRecorder.NbboQuote("JEM", 9.99, 300, 10.01, 200);
+        Check(!Directory.Exists(Path.Combine(dir, "ladder-record")), "and nothing's written");
+
+        File.WriteAllText(Path.Combine(dir, FeedRecorder.TriggerFile), "");
+        FeedRecorder.Check();
+        Check(FeedRecorder.On, "with it: on");
+        FeedRecorder.NbboQuote("JEM", 9.99, 300, 10.01, 200);
+        FeedRecorder.TastytradeQuote("JEM", 1_764_600_000_123, 9.98, 100, 10.02, 400);
+        FeedRecorder.TapePrint("JEM", 1_764_600_000_150, 10.01, 250, "Q", "tt", 9.99, 10.01, 9.98, 10.02, PrintPlace.AtAsk, true, false);
+        FeedRecorder.TapePrint("JEM", 1_764_600_000_400, 10.03, 100, "ARCA,x", "ibkr", 9.99, 10.01, double.NaN, double.NaN, PrintPlace.AboveAsk, false, true);
+        FeedRecorder.NbboQuote("BRK/B", double.NaN, 0, 412.5, 100);
+        FeedRecorder.Flush();
+
+        var files = Directory.GetFiles(Path.Combine(dir, "ladder-record"), "*.feed.csv").OrderBy(f => f).ToList();
+        Check(files.Count == 2 && Path.GetFileName(files[0]).StartsWith("BRK_B-") && Path.GetFileName(files[1]).StartsWith("JEM-"),
+            $"a file per stock, its name made safe ({string.Join(", ", files.Select(Path.GetFileName))})");
+        var lines = Shared(files[1]).Select(l => System.Text.RegularExpressions.Regex.Replace(l, @"^(\w),\d+,", "$1,ms,")).ToList();
+        Check(lines.SequenceEqual([
+                "N,ms,9.99,300,10.01,200",
+                "Q,ms,1764600000123,9.98,100,10.02,400",
+                "P,ms,1764600000150,10.01,250,Q,tt,9.99,10.01,9.98,10.02,AtAsk,r",
+                "P,ms,1764600000400,10.03,100,ARCA x,ibkr,9.99,10.01,,,AboveAsk,x"]),
+            "each line as documented: the NBBO, tastytrade's quote, and the combined tape's prints with venue, feed, both quotes and where each hit\n  " + string.Join("\n  ", lines));
+        Check(Shared(files[0]).Single().EndsWith(",,0,412.5,100"), "a side with no market is left empty");
+
+        File.Delete(Path.Combine(dir, FeedRecorder.TriggerFile));
+        FeedRecorder.Check();
+        FeedRecorder.NbboQuote("JEM", 9.99, 300, 10.01, 200);
+        Check(!FeedRecorder.On && File.ReadAllLines(files[1]).Length == 4, "the trigger file gone: off, the files closed and nothing more written");
+    }
+    finally
+    {
+        // Closed in the test folder first: back in .scalpfeed, the real trigger file may well be there.
+        File.Delete(Path.Combine(dir, FeedRecorder.TriggerFile));
+        FeedRecorder.Check();
+        FeedRecorder.Dir = was;
+        Directory.Delete(dir, true);
+    }
 }
 
 internal sealed class TnsCase

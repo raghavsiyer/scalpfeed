@@ -783,6 +783,8 @@ internal sealed class TastytradeMarketVendor : Vendor, IFeedSink
     {
         var state = StateOf(row, this);
         this.NoteData();
+        if (state.LastOn && FeedRecorder.On)
+            FeedRecorder.TastytradeQuote(state.Streamer, Math.Max(row.BidTime, row.AskTime), row.Bid, row.BidSize, row.Ask, row.AskSize);
 
         if (!state.QuoteOn || state.IbkrQuotes)
             return;
@@ -851,10 +853,10 @@ internal sealed class TastytradeMarketVendor : Vendor, IFeedSink
         if (this.ibkr is { IsMerged: true })
         {
             if (state.Merge.OnTastytradePrint(row.Price, row.Size, row.Time / 1000, row.ArrivalUtcTicks))
-                this.EmitPrint(state, row.Price, row.Size, exchangeTicks, row.Aggressor, row.Bid, row.Ask, row.ValidTick, row.Reopening);
+                this.EmitPrint(state, row.Price, row.Size, exchangeTicks, row.Aggressor, row.Bid, row.Ask, row.ValidTick, row.Reopening, Venue(row.Exchange), "tt");
         }
         else if (!state.IbkrTape || row.Exchange == 'O')
-            this.EmitPrint(state, row.Price, row.Size, exchangeTicks, row.Aggressor, row.Bid, row.Ask, row.ValidTick, row.Reopening);
+            this.EmitPrint(state, row.Price, row.Size, exchangeTicks, row.Aggressor, row.Bid, row.Ask, row.ValidTick, row.Reopening, Venue(row.Exchange), "tt");
         else if (delay < FreshPrintTicks)
             state.IbkrTapeWatch.OnExpectedPrint(row.ArrivalUtcTicks);
 
@@ -876,7 +878,7 @@ internal sealed class TastytradeMarketVendor : Vendor, IFeedSink
             Interlocked.Increment(ref this.unprintedTrades);
 
         if (this.fallbackOn && !state.IbkrTape && row.Time > state.LastTradeTimeMs && !double.IsNaN(row.Price))
-            this.EmitPrint(state, row.Price, row.Size, ToUtcTicks(row.Time), PrintSide.Undefined, double.NaN, double.NaN, true, false);
+            this.EmitPrint(state, row.Price, row.Size, ToUtcTicks(row.Time), PrintSide.Undefined, double.NaN, double.NaN, true, false, "", "trade");
 
         if (row.Time >= state.LastTradeTimeMs && row.Price > 0)
             state.LastTradePrice = row.Price;
@@ -912,6 +914,11 @@ internal sealed class TastytradeMarketVendor : Vendor, IFeedSink
         return state;
     }
 
+    // Each exchange code's text made once, so a print doesn't allocate one on the way to the chart.
+    private static readonly string[] VenueCodes = Enumerable.Range(0, 128).Select(c => c == 0 ? "" : ((char)c).ToString()).ToArray();
+
+    private static string Venue(char exchange) => exchange < VenueCodes.Length ? VenueCodes[exchange] : exchange.ToString();
+
     private static long ToUtcTicks(long unixMs) => DateTime.UnixEpoch.Ticks + (unixMs * TimeSpan.TicksPerMillisecond);
 
     /// <summary>
@@ -925,10 +932,13 @@ internal sealed class TastytradeMarketVendor : Vendor, IFeedSink
     }
 
     /// <summary>On IBKR's receive thread: a print for this symbol's tape.</summary>
-    private void OnIbkrPrint(SymbolState state, double price, double size, long utcTicks, double bid, double ask, bool roundLot, bool reopening) =>
-        this.EmitPrint(state, price, size, utcTicks, PrintSide.Undefined, bid, ask, roundLot, reopening);
+    private void OnIbkrPrint(SymbolState state, double price, double size, long utcTicks, double bid, double ask, bool roundLot, bool reopening, string venue) =>
+        this.EmitPrint(state, price, size, utcTicks, PrintSide.Undefined, bid, ask, roundLot, reopening, venue, "ibkr");
 
-    private void EmitPrint(SymbolState state, double price, double size, long exchangeTicks, PrintSide side, double bid, double ask, bool roundLot, bool reopening)
+    /// <param name="venue">Where it traded: tastytrade's exchange code or IBKR's venue, for the feed recorder.</param>
+    /// <param name="feed">Which feed it came from, for the feed recorder: tt, ibkr or trade.</param>
+    private void EmitPrint(SymbolState state, double price, double size, long exchangeTicks, PrintSide side, double bid, double ask, bool roundLot, bool reopening,
+        string venue, string feed)
     {
         // Two feeds write this tape, and the push stays inside the lock so that a print's time
         // and its place in line can't disagree. It's almost always uncontended.
@@ -951,6 +961,11 @@ internal sealed class TastytradeMarketVendor : Vendor, IFeedSink
             // IBKR's quote is the NBBO. tastytrade's is Nasdaq's own, for when IBKR isn't quoting.
             bool hasNbbo = state.IbkrBid > 0 && state.IbkrAsk > 0;
             var place = state.RecentQuotes.Judge(price, hasNbbo ? state.IbkrBid : bid, hasNbbo ? state.IbkrAsk : ask, bid, ask, FeedClock.UtcNowTicks);
+            if (FeedRecorder.On)
+            {
+                FeedRecorder.TapePrint(state.Streamer, (ticks - DateTime.UnixEpoch.Ticks) / TimeSpan.TicksPerMillisecond, price, size, venue, feed,
+                    state.IbkrBid, state.IbkrAsk, bid, ask, place, roundLot, reopening);
+            }
 
             var last = new Last(state.Id, price, size, new DateTime(ticks, DateTimeKind.Utc))
             {

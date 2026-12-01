@@ -19,7 +19,7 @@ namespace ScalpFeedVendor.Ibkr;
 internal sealed class IbkrBridge : IIbkrSink
 {
     /// <summary>Puts one print on the symbol's tape, with the quote that decides its side.</summary>
-    public delegate void PrintHandler(SymbolState state, double price, double size, long utcTicks, double bid, double ask, bool roundLot, bool reopening);
+    public delegate void PrintHandler(SymbolState state, double price, double size, long utcTicks, double bid, double ask, bool roundLot, bool reopening, string venue);
 
     private const string Header = "ScalpFeed";
     private static readonly List<IbkrDepthRow> NoRows = new();
@@ -227,6 +227,8 @@ internal sealed class IbkrBridge : IIbkrSink
         state.IbkrBid = bid;
         state.IbkrAsk = ask;
         Volatile.Write(ref state.IbkrQuoteMs, Environment.TickCount64);
+        if (state.LastOn && FeedRecorder.On)
+            FeedRecorder.NbboQuote(state.Streamer, bid, bidSize, ask, askSize);
         state.RecentQuotes.Add(bid, ask, FeedClock.UtcNowTicks);
         if (!state.QuoteOn)
             return;
@@ -381,7 +383,7 @@ internal sealed class IbkrBridge : IIbkrSink
         // Stamped when it arrived, since IBKR gives only whole seconds. Quantower's latency measure
         // reads this stamp's age, and backdating it made that number blink between these rows and
         // tastytrade's. A print near a bar's end can land in the next bar until the chart reloads.
-        this.emitPrint(state, price, size, arrivalUtcTicks, bid, ask, roundLot, reopening);
+        this.emitPrint(state, price, size, arrivalUtcTicks, bid, ask, roundLot, reopening, venue);
     }
 
     public void OnIbkrTapeActive(string symbol, double price, double size, long unixSeconds, bool carried)
