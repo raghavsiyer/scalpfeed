@@ -260,7 +260,11 @@ internal sealed class IbkrClient
 
     private const string ClientVersions = "v100..176";
     private const int FlushDelayMs = 20;
-    private const int AllLast = 2;
+    /// <summary>reqTickByTickData's "Last", not "AllLast" (your choice, 2026-12-01). Same timing in the 2026-11 tests.</summary>
+    private const int LastTicks = 1;
+
+    /// <summary>Bit 0 of a Last print's attribute mask, TickAttribLast.PastLimit. Bit 1 is Unreported, which still shows.</summary>
+    private const int PastLimitBit = 1;
     private const int TooManyDepthRequests = 309;
     private const int TooManyTapeRequests = 10190;
 
@@ -363,6 +367,7 @@ internal sealed class IbkrClient
     private long printsAdded;
     private long printsCarried;
     private long printsOffMarket;
+    private long printsPastLimit;
     private long frameArrivalUtcTicks;
 
     public IbkrClient(IbkrConfig config)
@@ -531,9 +536,9 @@ internal sealed class IbkrClient
         this.streams.Values.Where(s => s.WaitingForSlot && s.Key.EventType == feed).Select(s => s.Key.Symbol).ToList();
 
     /// <summary>Shares on one symbol's IBKR tape so far, by what happened to them.</summary>
-    public (double Added, double Carried, double OffMarket) TapeShares(string symbol) =>
+    public (double Added, double Carried, double OffMarket, double PastLimit) TapeShares(string symbol) =>
         this.streamsByKey.TryGetValue(new FeedKey(TapeFeed, ToIbkrSymbol(symbol)), out var stream)
-            ? (stream.SharesAdded, stream.SharesCarried, stream.SharesOffMarket)
+            ? (stream.SharesAdded, stream.SharesCarried, stream.SharesOffMarket, stream.SharesPastLimit)
             : default;
 
     /// <summary>
@@ -824,7 +829,7 @@ internal sealed class IbkrClient
         else if (key.EventType == DepthFeed)
             await this.QueueDepthRequestAsync(stream).ConfigureAwait(false);
         else
-            await this.SendAsync(CancellationToken.None, [97, stream.Id, .. Contract(key.Symbol), "AllLast", 0, false]).ConfigureAwait(false);
+            await this.SendAsync(CancellationToken.None, [97, stream.Id, .. Contract(key.Symbol), "Last", 0, false]).ConfigureAwait(false);
     }
 
     private Task QueueDepthRequestAsync(Stream stream)
@@ -1319,13 +1324,14 @@ internal sealed class IbkrClient
 
     private void OnTickByTick(ref FieldReader f)
     {
-        if (!this.streams.TryGetValue(f.Int(), out var stream) || f.Int() != AllLast)
+        if (!this.streams.TryGetValue(f.Int(), out var stream) || f.Int() != LastTicks)
             return;
 
         long unixSeconds = f.Long();
         double price = f.Double();
         double size = f.Double();
-        f.Skip(); // Attribute mask.
+        int mask = f.Int();
+        bool pastLimit = mask > 0 && (mask & PastLimitBit) != 0;
         var venue = f.Next();
         var conditions = f.Next();
 
@@ -1346,6 +1352,12 @@ internal sealed class IbkrClient
         {
             this.printsCarried++;
             stream.SharesCarried += size;
+        }
+        else if (pastLimit)
+        {
+            // Hidden at your request, 2026-12-01. In merged mode a carried print is tastytrade's to show, flag or not.
+            this.printsPastLimit++;
+            stream.SharesPastLimit += size;
         }
         else if (PrintFilter.IsOffMarket(conditions))
         {
@@ -1664,7 +1676,8 @@ internal sealed class IbkrClient
                 long added = Interlocked.Exchange(ref this.printsAdded, 0);
                 long carried = Interlocked.Exchange(ref this.printsCarried, 0);
                 long offMarket = Interlocked.Exchange(ref this.printsOffMarket, 0);
-                Log.Info($"[ibkr] stats 60s: state={this.state} quoteUpdates={quotes} venueQuoteUpdates={venueQuotes} auctionUpdates={auctions} depthRowChanges={depth} booksDelivered={books} printsAdded={added} printsCarried={carried} printsOffMarket={offMarket} maxFlushUs={flush} streams={this.streams.Count}");
+                long pastLimit = Interlocked.Exchange(ref this.printsPastLimit, 0);
+                Log.Info($"[ibkr] stats 60s: state={this.state} quoteUpdates={quotes} venueQuoteUpdates={venueQuotes} auctionUpdates={auctions} depthRowChanges={depth} booksDelivered={books} printsAdded={added} printsCarried={carried} printsOffMarket={offMarket} printsPastLimit={pastLimit} maxFlushUs={flush} streams={this.streams.Count}");
             }
         }
         catch (Exception ex)
@@ -1714,6 +1727,7 @@ internal sealed class IbkrClient
         public double SharesAdded;
         public double SharesCarried;
         public double SharesOffMarket;
+        public double SharesPastLimit;
         public readonly List<IbkrDepthRow> Bids = new();
         public readonly List<IbkrDepthRow> Asks = new();
     }

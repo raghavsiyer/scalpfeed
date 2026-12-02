@@ -278,6 +278,7 @@ What still applies to merged mode:
 - **Each merged symbol uses a tick-by-tick slot,** 5 by your measurement.
 - **IBKR's prints have no side,** so aggressor has to come from IBKR's own quote.
 - **Off-market prints have to be filtered from IBKR by condition** (4, 7, W, V, B) to match `PrintFilter`, which keeps normal odd lots (I on IBKR) and hides the rest, with the same 3% guard against the quote.
+- **The tape is `Last`, not `AllLast`, and past-limit prints are hidden (your choice, 2026-12-01).** `Last` had `AllLast`'s timing and 99.9% of the `dayVolume` rise against 100.1% on RCT ("Tape speed by source" below). A print with bit 0 of its attribute mask set (TickAttribLast.PastLimit) stays off the screen; bit 1 (Unreported) alone still shows. In merged mode a print from Nasdaq's own venues is tastytrade's to show, flag or not. They're counted as `printsPastLimit` in the 60 s stats, and `ibkrtape` gives the hidden shares per symbol. How often IBKR sets the flag isn't known yet, since nothing recorded the mask before. The overnight finding above was made on `AllLast` and not repeated on `Last`.
 
 ## Measured 2026-11-05 evening
 

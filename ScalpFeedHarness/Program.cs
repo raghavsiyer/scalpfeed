@@ -4117,6 +4117,9 @@ async Task RunLuld()
     gateway.SendPrint("F I");
     gateway.SendPrint("F");
     gateway.SendPrint("5");
+    gateway.SendPrint("", mask: 1);
+    gateway.SendPrint("", mask: 3);
+    gateway.SendPrint("", mask: 2);
     gateway.SendAuction("HALT", 35, 2.24000001);
     gateway.SendAuction("HALT", 34, 121932);
     gateway.SendAuction("HALT", 36, -657);
@@ -4126,7 +4129,10 @@ async Task RunLuld()
     Check(sink.Auctions.Contains(("HALT", 35, 2.24000001)) && sink.Auctions.Contains(("HALT", 34, 121932)) && sink.Auctions.Contains(("HALT", 36, -657)),
         $"the auction's price, paired shares and imbalance reach the bridge ({string.Join(", ", sink.Auctions)})");
     Check(sink.Halts.Contains(("HALT", 2)), "IBKR's Halted tick reaches the bridge, 2 for a volatility pause");
-    Check(sink.OddLots.GetValueOrDefault("ODD") == 1 && sink.Prints.GetValueOrDefault("ODD")?.Count == 3, "odd lots still reach the tape, marked so the band skips them");
+    Check(gateway.TapeRequestType == "Last", $"the tape asks for tick-by-tick Last, not AllLast ({gateway.TapeRequestType})");
+    Check(sink.OddLots.GetValueOrDefault("ODD") == 1 && sink.Prints.GetValueOrDefault("ODD")?.Count == 4,
+        $"odd lots and an Unreported-only print still reach the tape: 4 of the 6 sent ({sink.Prints.GetValueOrDefault("ODD")?.Count})");
+    Check(client.TapeShares("ODD").PastLimit == 200, $"the 2 past-limit prints stay off it and are counted, Unreported or not ({client.TapeShares("ODD").PastLimit})");
     Check(sink.Reopenings.GetValueOrDefault("ODD") == 1, "IBKR's condition 5 reaches the bridge marked as a reopening print");
 
     // A DOM moved off a paused symbol: its quote is cancelled, and a new one won't say the pause ended.
@@ -5279,7 +5285,7 @@ async Task RunIbkrTape(int port, int seconds, string[] symbols)
         var name = IbkrClient.ToIbkrSymbol(symbol);
         var prints = sink.Prints.GetValueOrDefault(name) ?? [];
         var shares = client.TapeShares(symbol);
-        Console.WriteLine($"{symbol}: {prints.Count} prints, {prints.Sum(p => p.Size):N0} shares; off-market hidden {shares.OffMarket:N0} shares; venues {string.Join(" ", prints.GroupBy(p => p.Venue).OrderByDescending(g => g.Count()).Select(g => $"{g.Key}:{g.Count()}"))}");
+        Console.WriteLine($"{symbol}: {prints.Count} prints, {prints.Sum(p => p.Size):N0} shares; off-market hidden {shares.OffMarket:N0} shares; past-limit hidden {shares.PastLimit:N0} shares; venues {string.Join(" ", prints.GroupBy(p => p.Venue).OrderByDescending(g => g.Count()).Select(g => $"{g.Key}:{g.Count()}"))}");
         var batches = prints.Select(p => p.ArrivalTicks).Distinct().Order().ToList();
         if (batches.Count > 1)
         {
@@ -6644,6 +6650,9 @@ internal sealed class FakeGateway : IDisposable
 
     public int TapeRequestId { get; private set; }
 
+    /// <summary>The tick-by-tick type the last tape request asked for: Last, AllLast, BidAsk or MidPoint.</summary>
+    public string TapeRequestType { get; private set; } = "";
+
     /// <summary>By symbol: how to answer a history request, the bars' fields, and how many bars that is.</summary>
     public ConcurrentDictionary<string, (Answer Answer, string Rows, int Count)> HistoryPolicy { get; } = new();
 
@@ -6697,8 +6706,9 @@ internal sealed class FakeGateway : IDisposable
         }
     }
 
-    public void SendPrint(string conditions) =>
-        this.Send($"99\0{this.TapeRequestId}\0{2}\0{DateTimeOffset.UtcNow.ToUnixTimeSeconds()}\0{5.25.ToString(CultureInfo.InvariantCulture)}\0100\00\0NASDAQ\0{conditions}\0");
+    /// <summary>A Last print (tick type 1). Mask bit 0 is past limit, bit 1 unreported.</summary>
+    public void SendPrint(string conditions, int mask = 0) =>
+        this.Send($"99\0{this.TapeRequestId}\0{1}\0{DateTimeOffset.UtcNow.ToUnixTimeSeconds()}\0{5.25.ToString(CultureInfo.InvariantCulture)}\0100\0{mask}\0NASDAQ\0{conditions}\0");
 
     public void Dispose()
     {
@@ -6777,6 +6787,7 @@ internal sealed class FakeGateway : IDisposable
                             break;
                         case "97":
                             this.TapeRequestId = int.Parse(f[1], CultureInfo.InvariantCulture);
+                            this.TapeRequestType = f[14];
                             break;
                         case "20":
                             this.OnHistoryRequest(f);
