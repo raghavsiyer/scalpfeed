@@ -95,10 +95,10 @@ public sealed class ScalpFeedVendor : MultiVendor
         var depth = Depth();
         // A position key cancels the stock's working orders on the other side first, or IBKR reprices its order away
         // from them and an IOC dies unfilled (LVWR order 394, 2026-11-19); then it looks again, for the position
-        // with their fills and the quote now.
+        // with their fills and the quote now. Shift+Z cancels the working sells too, so it sells what they held.
         if (hotkey.OfPosition > 0 && paper != null && depth is [var only])
         {
-            string cancelled = paper.CancelBeforeHotkey(only.Symbol, hotkey.Buy);
+            string cancelled = paper.CancelBeforeHotkey(only.Symbol, hotkey.Buy, hotkey.CancelsOwnSide);
             if (cancelled != null)
             {
                 Log.Info($"[hotkey] {hotkey.Keys}: {cancelled}");

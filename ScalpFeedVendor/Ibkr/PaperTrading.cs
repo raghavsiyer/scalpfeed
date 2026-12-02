@@ -192,8 +192,9 @@ internal sealed class PaperTrading : ITraderSink
     /// waits for them to finish and the position to count their fills (OrderHotkey.CancelWait, PositionWait). Returns
     /// what happened, for the log, or null when there were none.
     /// </summary>
-    public string CancelBeforeHotkey(string ibkrSymbol, bool keyBuys) =>
-        this.trader?.CancelSide(ibkrSymbol, !keyBuys, OrderHotkey.CancelWait, OrderHotkey.PositionWait);
+    /// <param name="ownSideToo">The key's own side as well (OrderHotkey.CancelsOwnSide): Shift+Z's sells.</param>
+    public string CancelBeforeHotkey(string ibkrSymbol, bool keyBuys, bool ownSideToo = false) =>
+        this.trader?.CancelSides(ibkrSymbol, buys: !keyBuys || ownSideToo, sells: keyBuys || ownSideToo, OrderHotkey.CancelWait, OrderHotkey.PositionWait);
 
     /// <summary>
     /// For a position hotkey: the paper account's position in an IBKR symbol (negative when short), as IBKR's

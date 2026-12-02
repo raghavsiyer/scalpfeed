@@ -268,9 +268,13 @@ internal sealed class IbkrTrader
     /// position can follow and IBKR won't reprice it away from them. Returns what happened, for the log, or null when
     /// nothing on that side was working.
     /// </summary>
-    public string CancelSide(string symbol, bool buys, TimeSpan doneWait, TimeSpan positionWait)
+    public string CancelSide(string symbol, bool buys, TimeSpan doneWait, TimeSpan positionWait) =>
+        this.CancelSides(symbol, buys, !buys, doneWait, positionWait);
+
+    /// <summary>As <see cref="CancelSide"/>, for the buys, the sells or both: Shift+Z's own side as well (OrderHotkey.CancelsOwnSide).</summary>
+    public string CancelSides(string symbol, bool buys, bool sells, TimeSpan doneWait, TimeSpan positionWait)
     {
-        var working = this.OpenOrders().Where(o => o.Symbol == symbol && o.Buy == buys).ToList();
+        var working = this.OpenOrders().Where(o => o.Symbol == symbol && (o.Buy ? buys : sells)).ToList();
         if (working.Count == 0)
             return null;
 
@@ -288,10 +292,12 @@ internal sealed class IbkrTrader
         bool counted = this.WaitUntil(() => this.PositionCountsFills(symbol), positionWait);
         long countedMs = clock.ElapsedMilliseconds - doneMs;
 
-        string which = string.Join(", ", working.Select(o => this.Order(o.Id) is { } now
+        string Which(bool buy) => string.Join(", ", working.Where(o => o.Buy == buy).Select(o => this.Order(o.Id) is { } now
             ? $"{o.Id} ({now.Filled:#,0} of {now.Quantity:#,0} filled, {now.Status})"
             : o.Id.ToString(CultureInfo.InvariantCulture)));
-        var said = new List<string> { $"cancelled working {(buys ? "buy" : "sell")} {which}" };
+        var said = new List<string>();
+        foreach (bool buy in new[] { true, false }.Where(b => working.Any(o => o.Buy == b)))
+            said.Add($"cancelled working {(buy ? "buy" : "sell")} {Which(buy)}");
         if (refused.Count > 0)
             said.Add($"cancel refused for {string.Join(", ", refused)}");
         said.Add(done ? $"done in {doneMs} ms" : $"IBKR hadn't confirmed after {doneMs} ms");

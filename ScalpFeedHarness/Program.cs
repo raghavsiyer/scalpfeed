@@ -3590,6 +3590,23 @@ async Task RunTrader()
     Check(late?.Contains("done in ") == true && late.Contains("no position after the last fill within") && trader.Positions().Single(p => p.Symbol == "LVWR").Quantity == 500,
         $"no position after the last fill: it goes on after its wait, by the position it has, never more ({late})");
 
+    // Shift+Z cancels the working sells too (your request, 2026-12-02). TWG: a resting Shift+C sell held 153 shares, and
+    // Shift+Z sent nothing 8 times ("all 153 shares are already in working sell orders") while the bid fell 6.26 to 5.84.
+    var (bothBuyId, _) = trader.Place(new IbkrOrderTicket("LVWR", true, 1000, "LMT", 0.6632, double.NaN, "DAY"));
+    LvwrStatus(bothBuyId, "Submitted", 0, 1000);
+    await WaitFor(() => trader.Order(bothBuyId)?.Status == "Submitted" && trader.Order(sellId)?.IsDone == false);
+    int cancelsBefore = gateway.Count("4");
+    var both = Task.Run(() => trader.CancelSides("LVWR", buys: true, sells: true, TimeSpan.FromSeconds(2), TimeSpan.FromMilliseconds(200)));
+    await WaitFor(() => gateway.Count("4") == cancelsBefore + 2);
+    LvwrStatus(bothBuyId, "Cancelled", 0, 1000);
+    LvwrStatus(sellId, "Cancelled", 0, 100);
+    string bothSaid = await both;
+    Check(bothSaid?.Contains($"cancelled working buy {bothBuyId} (0 of 1,000 filled, Cancelled); cancelled working sell {sellId} (0 of 100 filled, Cancelled); done in ") == true
+        && !trader.OpenOrders().Any(o => o.Symbol == "LVWR"),
+        $"both sides: the working buy and the resting sell are cancelled, and it waits for both ({bothSaid})");
+    Check(trader.CancelSides("LVWR", buys: true, sells: true, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1)) == null && gateway.Count("4") == cancelsBefore + 2,
+        "with nothing working on either side, nothing more is cancelled");
+
     TapeFill("OLDY", 7, "0003.01", 100, req: "9002");
     await WaitFor(() => trader.Fills().Any(f => f.ExecId == "0003.01"));
     Check(trader.PositionCountsFills("OLDY"), "today's fills asked for at connect don't count as new: no wait for a position after them");
@@ -4194,7 +4211,11 @@ async Task RunHotkey()
     Check(shiftZ is { Keys: "Shift+Z", Buy: false, Offset: 0.025, Tif: "IOC", OfPosition: 1 }, "Shift+Z sells the whole position at the bid minus 2.5%, immediate or cancel");
     Check(shiftX is { Keys: "Shift+X", Buy: false, Offset: 0.025, Tif: "IOC", OfPosition: 0.5 }, "Shift+X sells half the position at the bid minus 2.5%, immediate or cancel");
     Check(shiftZ.WorkSeconds == 0 && shiftX.WorkSeconds == 0, "the sell keys don't wait");
-    Check(alt1.Describe() == "buy $2,000 worth, DAY for 1 s (left working outside 9:30-16:00 ET) limit at the ask plus 2.5%, at most 0.15" && shiftZ.Describe() == "sell the whole position, IOC (DAY outside 9:30-16:00 ET) limit at the bid minus 2.5%, at most 0.15" && shiftZ.Size() == "the whole position" && shiftX.Size() == "half the position",
+    Check(shiftZ.CancelsOwnSide && !shiftX.CancelsOwnSide && !OrderHotkey.SellHalfInsideAsk.CancelsOwnSide && !alt1.CancelsOwnSide && !OrderHotkey.BuyInsideBid.CancelsOwnSide,
+        "only Shift+Z cancels the stock's working sells as well as its buys (your request, 2026-12-02)");
+    Check(alt1.Describe() == "buy $2,000 worth, DAY for 1 s (left working outside 9:30-16:00 ET) limit at the ask plus 2.5%, at most 0.15"
+        && shiftZ.Describe() == "sell the whole position, IOC (DAY outside 9:30-16:00 ET) limit at the bid minus 2.5%, at most 0.15, after cancelling the stock's working sells too"
+        && shiftX.Describe() == "sell half the position, IOC (DAY outside 9:30-16:00 ET) limit at the bid minus 2.5%, at most 0.15" && shiftZ.Size() == "the whole position" && shiftX.Size() == "half the position",
         $"each says what it does ({alt1.Describe()}; {shiftZ.Describe()}; {shiftX.Describe()})");
 
     // IOC in the regular session, DAY outside it: IBKR ignores outsideRth on a SMART IOC (warning 2109, 11-18).

@@ -18,7 +18,13 @@ namespace ScalpFeedVendor.Feed;
 /// tick below the ask. When the spread is one tick that's the other side, which it takes (OrderHotkeys.InsideBidPrice,
 /// InsideAskPrice).
 /// </param>
-internal sealed record OrderHotkey(string Keys, bool Buy, double Shares, double Offset, string Tif, double OfPosition = 0, double WorkSeconds = 0, double Dollars = 0, bool InsideSpread = false)
+/// <param name="CancelsOwnSide">
+/// A position key that cancels the stock's working orders on its own side too, not only the other side's, so it takes
+/// the shares they held: Shift+Z, which otherwise sent nothing while a resting Shift+C held them (your request,
+/// 2026-12-02).
+/// </param>
+internal sealed record OrderHotkey(string Keys, bool Buy, double Shares, double Offset, string Tif, double OfPosition = 0, double WorkSeconds = 0, double Dollars = 0, bool InsideSpread = false,
+    bool CancelsOwnSide = false)
 {
     /// <summary>How long a buy key's order works in regular hours: 1 second (your choice, 2026-11-24, on paper). It was IOC.</summary>
     public const double BuyWorkSeconds = 1;
@@ -64,8 +70,11 @@ internal sealed record OrderHotkey(string Keys, bool Buy, double Shares, double 
     /// <summary>Alt+0: buy 1 share, otherwise as Alt+1 (your request, 2026-11-23).</summary>
     public static OrderHotkey BuyOne { get; } = new("Alt+0", true, 1, OffsetShare, "IOC", WorkSeconds: BuyWorkSeconds);
 
-    /// <summary>Shift+Z: sell the whole position, limit at the bid minus 2.5%, immediate or cancel (your request, 2026-11-18).</summary>
-    public static OrderHotkey SellAll { get; } = new("Shift+Z", false, 0, OffsetShare, "IOC", OfPosition: 1);
+    /// <summary>
+    /// Shift+Z: sell the whole position, limit at the bid minus 2.5%, immediate or cancel (your request, 2026-11-18),
+    /// after cancelling the stock's working sells as well as its buys (your request, 2026-12-02).
+    /// </summary>
+    public static OrderHotkey SellAll { get; } = new("Shift+Z", false, 0, OffsetShare, "IOC", OfPosition: 1, CancelsOwnSide: true);
 
     /// <summary>Shift+X: sell half the position, limit at the bid minus 2.5%, immediate or cancel (your request, 2026-11-18).</summary>
     public static OrderHotkey SellHalf { get; } = new("Shift+X", false, 0, OffsetShare, "IOC", OfPosition: 0.5);
@@ -86,7 +95,9 @@ internal sealed record OrderHotkey(string Keys, bool Buy, double Shares, double 
         _ => $"{this.OfPosition:P0} of the position",
     };
 
-    public string Describe() => this.InsideSpread
+    public string Describe() => this.DescribeOrder() + (this.CancelsOwnSide ? $", after cancelling the stock's working {(this.Buy ? "buys" : "sells")} too" : "");
+
+    private string DescribeOrder() => this.InsideSpread
         ? $"{(this.Buy ? "buy" : "sell")} {this.Size()}, {this.Tif} until filled or cancelled, limit 1 tick {(this.Buy ? "above the bid, never above the ask" : "below the ask, never below the bid")}"
         : $"{(this.Buy ? "buy" : "sell")} {this.Size()}, {(this.WorkSeconds > 0 ? $"DAY for {this.WorkSeconds:0.##} s (left working outside 9:30-16:00 ET)" : this.Tif + (this.Tif == "IOC" ? " (DAY outside 9:30-16:00 ET)" : ""))} limit at the {(this.Buy ? "ask plus" : "bid minus")} {this.Offset:0.##%}, at most {OrderHotkey.MaxOffset:0.00}";
 }
@@ -117,7 +128,8 @@ internal readonly record struct HotkeyQuote(string Symbol, double Bid, double As
 /// share of the position as IBKR last said it, never more than the shares not already in working orders on its side,
 /// so presses while earlier ones are working can't go past it. Before that it cancels the stock's working orders on
 /// the other side (your choice, 2026-11-19): IBKR reprices an order so it doesn't cross your own resting one, so a
-/// Shift+Z while an Alt+1 was still filling on paper died unfilled (LVWR order 394).
+/// Shift+Z while an Alt+1 was still filling on paper died unfilled (LVWR order 394). Shift+Z cancels the working sells
+/// too (CancelsOwnSide), so a resting sell can't keep it from selling everything.
 /// </summary>
 internal static class OrderHotkeys
 {
