@@ -4265,7 +4265,7 @@ async Task RunHotkey()
         "Alt+0 fires as its own key, even with a text cursor; 0 alone types a 0");
     // Alt+4: $1,000 one tick above the bid, resting; with a one-tick spread that's the ask (your choices, 2026-11-30).
     var alt4 = OrderHotkey.BuyInsideBid;
-    Check(alt4 is { Keys: "Alt+4", Buy: true, Dollars: 1000, InsideBid: true, Tif: "DAY", WorkSeconds: 0, OfPosition: 0 } && OrderHotkeys.TryParseKeys("Alt+4", out m, out vk) && m == HotkeyListener.Alt && vk == '4',
+    Check(alt4 is { Keys: "Alt+4", Buy: true, Dollars: 1000, InsideSpread: true, Tif: "DAY", WorkSeconds: 0, OfPosition: 0 } && OrderHotkeys.TryParseKeys("Alt+4", out m, out vk) && m == HotkeyListener.Alt && vk == '4',
         "Alt+4 buys $1,000 worth inside the spread, a DAY order with no working time, on Alt and the 4 key");
     Check(OrderHotkeys.TifAt(alt4, rth) == "DAY" && OrderHotkeys.WorkFor(alt4, rth) == TimeSpan.Zero && OrderHotkeys.WorkFor(alt4, Utc(18, 12, 0)) == TimeSpan.Zero,
         "it rests in regular hours and outside them, until it fills or is cancelled");
@@ -4282,6 +4282,32 @@ async Task RunHotkey()
     Check(OrderHotkeys.Decide(alt4, [new HotkeyQuote("NOASK", 1.20, -1, false)], rth).Problem?.Contains("no IBKR ask") == true
         && OrderHotkeys.Decide(alt4, [new HotkeyQuote("NOBID", -1, 1.21, false)], rth).Problem?.Contains("no IBKR bid") == true,
         "no ask or no bid: nothing sent, and says which");
+
+    // Shift+C: half the position one tick below the ask, resting; with a one-tick spread that's the bid (your request, 2026-12-02).
+    var shiftC = OrderHotkey.SellHalfInsideAsk;
+    Check(shiftC is { Keys: "Shift+C", Buy: false, OfPosition: 0.5, InsideSpread: true, Tif: "DAY", WorkSeconds: 0, Offset: 0 } && OrderHotkeys.TryParseKeys("Shift+C", out m, out vk) && m == HotkeyListener.Shift && vk == 'C',
+        "Shift+C sells half the position inside the spread, a DAY order, on Shift and the C key");
+    Check(OrderHotkeys.TifAt(shiftC, rth) == "DAY" && OrderHotkeys.WorkFor(shiftC, rth) == TimeSpan.Zero && OrderHotkeys.TifAt(shiftC, Utc(18, 12, 0)) == "DAY",
+        "it rests in regular hours too, unlike Shift+X's IOC, until it fills or is cancelled");
+    Check(shiftC.Describe() == "sell half the position, DAY until filled or cancelled, limit 1 tick below the ask, never below the bid", $"it says what it does ({shiftC.Describe()})");
+    var held1001 = new HotkeyQuote("WIDE", 1.20, 1.25, false, Position: 1001);
+    var c = OrderHotkeys.Decide(shiftC, [held1001], rth);
+    Check(c.Ticket == new IbkrOrderTicket("WIDE", false, 500, "LMT", 1.24, double.NaN, "DAY") && c.Quote == 1.25,
+        $"1,001 held, bid 1.20, ask 1.25: sell 500 at 1.24, a cent under the ask ({c.Ticket})");
+    Check(OrderHotkeys.Decide(shiftC, [held1001 with { Ask = 1.21 }], rth).Ticket is { LimitPrice: 1.20, Quantity: 500 }, "a one-cent spread: ask - 1 tick is the bid, which it takes");
+    Check(OrderHotkeys.InsideAskPrice(0.2710, 0.2700) == 0.2709 && OrderHotkeys.InsideAskPrice(1.00, 0.98) == 0.9999 && OrderHotkeys.InsideAskPrice(1.01, 0.98) == 1.00,
+        "under a dollar the tick is $0.0001: 0.2710 makes 0.2709, and 1.00 makes 0.9999; 1.01 makes 1.00");
+    Check(OrderHotkeys.InsideAskPrice(1.20, 1.20) == 1.20 && OrderHotkeys.InsideAskPrice(1.20, 1.21) == 1.21 && OrderHotkeys.InsideAskPrice(4.14, double.NaN) == 4.13,
+        "never below the bid, even locked or crossed; with no bid to go by, ask - 1 tick");
+    Check(OrderHotkeys.Decide(shiftC, [held1001 with { WorkingSells = 600 }], rth).Ticket?.Quantity == 401,
+        "never more than the shares not already in working sells: 401 of 1,001 with 600 working");
+    Check(OrderHotkeys.Decide(shiftC, [held1001 with { Position = 0 }], rth).Problem?.Contains("no long position") == true, "nothing held: nothing sent");
+    Check(OrderHotkeys.Decide(shiftC, [held1001 with { Bid = -1 }], rth).Problem?.Contains("no IBKR bid") == true
+        && OrderHotkeys.Decide(shiftC, [held1001 with { Ask = -1 }], rth).Problem?.Contains("no IBKR ask") == true,
+        "no bid or no ask: nothing sent, and says which");
+    var withShiftC = new List<(uint, uint)> { (HotkeyListener.Shift, 'Z'), (HotkeyListener.Shift, 'X'), (HotkeyListener.Shift, 'C') };
+    Check(OrderHotkeys.OnKeyDown(withShiftC, 'C', HotkeyListener.Shift, false, true, false) == (2, true) && OrderHotkeys.OnKeyDown(withShiftC, 'C', HotkeyListener.Shift, false, true, true) == (-1, false),
+        "Shift+C fires as its own key, and types a C while a text box has the cursor");
 
     Check(OrderHotkeys.Decide(alt1, []).Problem?.Contains("no market depth") == true, "no depth open: nothing, and says so");
     var two = OrderHotkeys.Decide(alt1, [svre, new HotkeyQuote("CRMN", 1.20, 1.21, false)]);

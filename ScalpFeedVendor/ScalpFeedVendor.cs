@@ -24,10 +24,11 @@ public sealed class ScalpFeedVendor : MultiVendor
     /// <summary>
     /// The order hotkeys (OrderHotkeys): Alt+1 buys $2,000 worth, Alt+2 $1,000, Alt+3 $500 and Alt+0 1 share, at
     /// the ask plus 2.5%; Alt+4 buys $1,000 worth one tick above the bid, resting; Shift+Z sells the whole position and
-    /// Shift+X half of it, at the bid minus 2.5%.
+    /// Shift+X half of it, at the bid minus 2.5%; Shift+C sells half one tick below the ask, resting.
     /// </summary>
     private static readonly IReadOnlyList<OrderHotkey> Hotkeys =
-        [OrderHotkey.BuyTwoThousandDollars, OrderHotkey.BuyThousandDollars, OrderHotkey.SellAll, OrderHotkey.SellHalf, OrderHotkey.BuyOne, OrderHotkey.BuyFiveHundredDollars, OrderHotkey.BuyInsideBid];
+        [OrderHotkey.BuyTwoThousandDollars, OrderHotkey.BuyThousandDollars, OrderHotkey.SellAll, OrderHotkey.SellHalf, OrderHotkey.BuyOne, OrderHotkey.BuyFiveHundredDollars, OrderHotkey.BuyInsideBid,
+         OrderHotkey.SellHalfInsideAsk];
 
     private TastytradeMarketVendor marketData;
     private PaperTrading trading;
@@ -156,8 +157,8 @@ public sealed class ScalpFeedVendor : MultiVendor
         {
             double asked = OrderHotkeys.LimitPrice(quote, hotkey.Buy ? hotkey.Offset : -hotkey.Offset);
             string raised = !ticket.Buy && ticket.LimitPrice > asked ? $", raised from {asked} to Limit Down" : "";
-            string how = hotkey.InsideBid
-                ? $"bid {quote} + 1 tick, never above the ask"
+            string how = hotkey.InsideSpread
+                ? ticket.Buy ? $"bid {quote} + 1 tick, never above the ask" : $"ask {quote} - 1 tick, never below the bid"
                 : $"{(ticket.Buy ? "ask" : "bid")} {quote} {(ticket.Buy ? "+" : "-")} {hotkey.Offset:0.##%}, at most {OrderHotkey.MaxOffset:0.00}{raised}";
             string what = $"{(ticket.Buy ? "buy" : "sell")} {ticket.Quantity:#,0} {ticket.Symbol} {ticket.Tif}{(workFor > TimeSpan.Zero ? $" for {workFor.TotalSeconds:0.##} s" : "")} limit {ticket.LimitPrice} ({how})";
             // Logged only: a pop-up for every order sent was noise (your request, 2026-11-19). One that sent
