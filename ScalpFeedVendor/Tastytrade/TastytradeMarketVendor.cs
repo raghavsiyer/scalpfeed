@@ -107,6 +107,8 @@ internal sealed class TastytradeMarketVendor : Vendor, IFeedSink
     private long oddLotsShown;
     private long oddLotsTooFar;
     private volatile string lastTooFar;
+    private long validOffMarket;
+    private volatile string lastValidOffMarket;
     private long lagPrints;
     private long lastDelayTicks;
     private long unprintedTrades;
@@ -825,7 +827,13 @@ internal sealed class TastytradeMarketVendor : Vendor, IFeedSink
 
         if (!PrintFilter.Shows(row, state.LastPrice))
         {
-            if (row.NormalOddLot)
+            if (row.OffMarket && row.ValidTick)
+            {
+                // tastytrade calls it valid, but its condition is one IBKR's tape hides. Not seen in the recordings.
+                this.validOffMarket++;
+                this.lastValidOffMarket = $"{row.Symbol.Name} {row.Price}";
+            }
+            else if (row.OddLot && !row.OffMarket)
             {
                 this.oddLotsTooFar++;
                 this.lastTooFar = $"{row.Symbol.Name} {row.Price} against {row.Bid}/{row.Ask}";
@@ -1601,6 +1609,12 @@ internal sealed class TastytradeMarketVendor : Vendor, IFeedSink
         this.lastTooFar = null;
         if (tooFarSample != null)
             Log.Info($"Odd lots off the tape for being too far from the quote: {tooFar}, last was {tooFarSample}");
+
+        long offMarket = Interlocked.Exchange(ref this.validOffMarket, 0);
+        var offMarketSample = this.lastValidOffMarket;
+        this.lastValidOffMarket = null;
+        if (offMarketSample != null)
+            Log.Info($"Valid prints off the tape for an off-market condition: {offMarket}, last was {offMarketSample}");
 
         Log.Info(
             $"stats 60s: quotes={quotes - this.lastQuotes} prints={prints - this.lastPrints} oddLots={oddLots} frames={link.TakeFrameCount()} " +

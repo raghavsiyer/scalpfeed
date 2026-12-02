@@ -66,7 +66,12 @@ internal sealed class FeedRow
     public SaleKind Sale;
     public bool ExtendedHours;
     public bool ValidTick;
-    public bool NormalOddLot;
+
+    /// <summary>An odd lot by its conditions (<see cref="PrintFilter.IsTastytradeOddLot"/>).</summary>
+    public bool OddLot;
+
+    /// <summary>A condition both feeds keep off the tape (<see cref="PrintFilter.IsTastytradeOffMarket"/>).</summary>
+    public bool OffMarket;
 
     /// <summary>Condition 5: the listing market's reopening auction after a halt or pause.</summary>
     public bool Reopening;
@@ -103,7 +108,8 @@ internal sealed class FeedRow
         this.Sale = SaleKind.New;
         this.ExtendedHours = false;
         this.ValidTick = true;
-        this.NormalOddLot = false;
+        this.OddLot = false;
+        this.OffMarket = false;
         this.Reopening = false;
     }
 }

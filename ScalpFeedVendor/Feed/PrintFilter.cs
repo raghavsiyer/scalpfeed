@@ -15,15 +15,34 @@ internal static class PrintFilter
     private const double MaxBeyondQuote = 0.03;
 
     public static bool Shows(FeedRow row, double lastPrice) =>
-        row.ValidTick || (row.NormalOddLot && IsBelievable(row.Price, row.Bid, row.Ask, lastPrice));
+        !row.OffMarket && (row.ValidTick || (row.OddLot && IsBelievable(row.Price, row.Bid, row.Ask, lastPrice)));
 
-    /// <summary>Settlement, reason, extended-hours and detail codes, one character each.</summary>
-    public static bool IsNormalOddLot(ReadOnlySpan<byte> conditions) =>
-        conditions.Length == 4
-        && conditions[0] == '@'
-        && (conditions[1] == ' ' || conditions[1] == 'F')
-        && (conditions[2] == ' ' || conditions[2] == 'T')
-        && conditions[3] == 'o';
+    /// <summary>
+    /// tastytrade's conditions are four characters, UTP's four levels: settlement, trade-through reason,
+    /// extended hours or sequence, and detail. A lower-case detail is an odd lot: o with no other detail,
+    /// x an odd-lot cross (a reopening's is @5 x).
+    /// </summary>
+    public static bool IsTastytradeOddLot(ReadOnlySpan<byte> conditions) =>
+        conditions.Length == 4 && conditions[3] is >= (byte)'a' and <= (byte)'z';
+
+    /// <summary>
+    /// <see cref="IsOffMarket"/>'s codes at tastytrade's positions, so both feeds hide the same prints, valid
+    /// or not (your choice, 2026-12-01): cash, next-day and seller's settlement; derivatively priced and
+    /// qualified contingent; extended hours out of sequence; and average price, prior reference price,
+    /// contingent and out of sequence, as a round or an odd lot. Not B, which in this layout is a bunched
+    /// trade, a regular sale, nor L, Sold Last, a late report still in sequence that IBKR's list keeps too.
+    /// </summary>
+    public static bool IsTastytradeOffMarket(ReadOnlySpan<byte> conditions)
+    {
+        if (conditions.Length != 4)
+            return false;
+
+        byte detail = conditions[3] is >= (byte)'a' and <= (byte)'z' ? (byte)(conditions[3] - 32) : conditions[3];
+        return conditions[0] is (byte)'C' or (byte)'N' or (byte)'R'
+            || conditions[1] is (byte)'4' or (byte)'7'
+            || conditions[2] == (byte)'U'
+            || detail is (byte)'W' or (byte)'P' or (byte)'V' or (byte)'Z';
+    }
 
     /// <summary>
     /// IBKR venues whose prints are all on tastytrade's tape, and reach it sooner: Nasdaq's own
@@ -69,6 +88,12 @@ internal static class PrintFilter
         // With nothing to compare against, a print that may be bad stays off the chart.
         double low = bid > 0 ? bid : lastPrice;
         double high = ask > 0 ? ask : lastPrice;
+
+        // A crossed quote spans its two sides. NXXT's reopening on 2026-11-11 printed at 3.45 against a 3.45 bid
+        // and a stale 2.54 ask, which hid 140 of its 301 odd lots.
+        if (low > high)
+            (low, high) = (high, low);
+
         return low > 0 && high > 0 && price >= low * (1 - MaxBeyondQuote) && price <= high * (1 + MaxBeyondQuote);
     }
 }

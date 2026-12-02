@@ -5869,6 +5869,21 @@ void RunPrintFilter(string[] captures)
     foreach (var offMarket in new[] { "@4 o", "@7 o", "@  W", "@4 W", "@7 V", "C  o", "@4 P", "@   " })
         Check(!Shows(offMarket, false, 16.50, 16.33, 16.54, double.NaN), $"an invalid '{offMarket}' print stays hidden");
 
+    // IBKR's off-market codes, at tastytrade's four positions. None of these has been seen marked valid.
+    foreach (var offMarket in new[] { "C   ", "N   ", "R   ", "@4  ", "@7  ", "@ U ", "@ UX", "@  W", "@  P", "@  V", "@  Z" })
+        Check(!Shows(offMarket, true, 10, 9.99, 10.01, double.NaN), $"a '{offMarket}' print stays hidden even marked valid, as IBKR's tape hides it");
+    foreach (var offMarket in new[] { "@ Uo", "@  z", "@  w", "N  o" })
+        Check(!Shows(offMarket, false, 10, 9.99, 10.01, double.NaN), $"and so does a '{offMarket}' odd lot");
+    Check(Shows("@  L", true, 10, 9.99, 10.01, double.NaN) && Shows("@  B", true, 10, 9.99, 10.01, double.NaN),
+        "Sold Last and a bunched trade still show: regular sales in this layout, and IBKR's list keeps L too");
+    Check(Shows("@5 X", true, 10, 9.99, 10.01, double.NaN), "a reopening round lot still shows");
+    Check(Shows("@5 x", false, 10, 9.99, 10.01, double.NaN) && Shows("@6 o", false, 10, 9.99, 10.01, double.NaN),
+        "a reopening or closing odd lot now shows, as IBKR's does");
+    Check(!Shows("@5 x", false, 12, 9.99, 10.01, double.NaN), "but held to the same 3% guard as any odd lot");
+    Check(Shows("@5 x", false, 3.45, 3.45, 2.54, double.NaN), "NXXT's real reopening odd lot against a crossed 3.45 x 2.54 quote shows");
+    Check(!Shows("@  o", false, 3.70, 3.45, 2.54, double.NaN) && !Shows("@  o", false, 2.40, 3.45, 2.54, double.NaN),
+        "a crossed quote still guards past both its sides");
+
     Check(Shows("@  o", false, 16.76, 16.33, 16.54, double.NaN), "AEHL's real 1.3% odd lot in a fast move shows");
     Check(!Shows("@  o", false, 772.525, 736.35, 736.4, double.NaN), "SPY's real 4.9% bad odd lot stays hidden");
     Check(!Shows("@  o", false, 700, 736.35, 736.4, double.NaN), "a bad odd lot below the quote stays hidden");
@@ -6497,7 +6512,7 @@ internal sealed class PrintReplaySink : IFeedSink
             else
                 tally.OddLots++;
         }
-        else if (row.NormalOddLot)
+        else if (row.OddLot && !row.OffMarket)
         {
             tally.TooFar++;
         }

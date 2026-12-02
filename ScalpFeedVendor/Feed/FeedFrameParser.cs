@@ -320,7 +320,8 @@ internal sealed class FeedFrameParser
                 r.ValidTick = reader.TokenType != JsonTokenType.False;
                 break;
             case Column.Conditions:
-                r.NormalOddLot = reader.TokenType == JsonTokenType.String && PrintFilter.IsNormalOddLot(reader.ValueSpan);
+                r.OddLot = reader.TokenType == JsonTokenType.String && PrintFilter.IsTastytradeOddLot(reader.ValueSpan);
+                r.OffMarket = reader.TokenType == JsonTokenType.String && PrintFilter.IsTastytradeOffMarket(reader.ValueSpan);
                 r.Reopening = reader.TokenType == JsonTokenType.String && PrintFilter.IsReopening(reader.ValueSpan);
                 break;
         }
