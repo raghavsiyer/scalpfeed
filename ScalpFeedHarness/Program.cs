@@ -518,10 +518,32 @@ void RunDayChange()
     Check(Text("todayRvol") == "6.8" && Text("todayTodRvol") == "2.35" && Text("todayRotation") == "0.42x" && Text("todayTrades") == "312",
         "RVOL cut to one decimal, time-of-day RVOL with two, rotation as a multiple, trades a minute");
     var early = TodayInfo.Rows(new TodayNumbers(0.274, -3.7, 50_000, double.NaN, double.NaN, double.NaN, double.NaN, 2.36, -1));
-    Check(early.Select(r => r.Id).SequenceEqual(["todayLast", "todayChange", "todayVolume", "todayRotation"]) && early[0].Text == "0.2740" && early[1].Text == "-3%" && early[3].Text == "2.4x",
-        "what isn't known yet is left out; a fall reads -3%; a rotation over 1 has one decimal");
+    string Early(string id) => early.FirstOrDefault(r => r.Id == id).Text;
+    Check(early.Select(r => r.Id).SequenceEqual(today.Select(r => r.Id)) && Early("todayLast") == "0.2740" && Early("todayChange") == "-3%" && Early("todayRotation") == "2.4x"
+        && Early("todayDollarVolume") == TodayInfo.Unknown && Early("todayRvol") == TodayInfo.Unknown && Early("todayTrades") == TodayInfo.Unknown && TodayInfo.Known(early) == 4,
+        $"what isn't known yet is a dash in its own row, so the rows are the same nine from the first send; a fall reads -3%; a rotation over 1 has one decimal ({string.Join(", ", early.Select(r => r.Text))})");
     Check(TodayInfo.Signature(today) != TodayInfo.Signature(early) && TodayInfo.Signature(today) == TodayInfo.Signature(TodayInfo.Rows(new TodayNumbers(4.2, 45.87, 21_284_567, 5_513_000, 3_100_000, 6.866, 2.3456, 0.4237, 312))),
         "the same numbers sign the same, so Symbol Info is only sent again when something moved");
+
+    // Symbol Info's Today group was missing on some stocks (2026-12-03): Quantower gets a stock's symbol when it's looked
+    // up, before its numbers come, and the rows were left out until known. Now the group is there from the lookup.
+    var none = TodayInfo.Rows(new TodayNumbers(double.NaN, double.NaN, double.NaN, double.NaN, double.NaN, double.NaN, double.NaN, double.NaN, -1));
+    Check(none.Count == 9 && none.All(r => r.Text == TodayInfo.Unknown) && TodayInfo.Known(none) == 0 && none.Select(r => r.Id).SequenceEqual(today.Select(r => r.Id)),
+        "a stock looked up before any numbers still has all nine Today rows, each a dash");
+
+    var sent = new TodaySent();
+    Check(sent.Record("LOOP", none, 1_000) == null, "its lookup with no numbers isn't the first numbers");
+    Check(!sent.Due("LOOP", none, round: true), "nothing moved: not sent again, even on the 10-second round");
+    var volumeOnly = TodayInfo.Rows(new TodayNumbers(double.NaN, double.NaN, 37_100_000, 13_000_000, double.NaN, double.NaN, double.NaN, double.NaN, -1));
+    Check(sent.Due("LOOP", volumeOnly, round: false), "the volume comes in between rounds: sent at once, not up to 10 s later");
+    var firstNumbers = sent.Record("LOOP", volumeOnly, 1_700);
+    Check(firstNumbers == TimeSpan.FromMilliseconds(700) && sent.Record("LOOP", volumeOnly, 1_800) == null, $"and that send is logged once as its first numbers, 0.7 s after the lookup ({firstNumbers})");
+    var moved = TodayInfo.Rows(new TodayNumbers(double.NaN, double.NaN, 37_200_000, 13_100_000, double.NaN, double.NaN, double.NaN, double.NaN, -1));
+    Check(!sent.Due("LOOP", moved, round: false) && sent.Due("LOOP", moved, round: true), "numbers Quantower has that only moved wait for the round");
+    sent.Record("LOOP", moved, 11_000);
+    var printed = TodayInfo.Rows(new TodayNumbers(0.3364, 79.2, 37_200_000, 13_100_000, 8_100_000, 4.59, 9.8, 1.4, -1));
+    Check(sent.Due("LOOP", printed, round: false), "the first print brings the last price and change: sent at once");
+    Check(sent.Due("NEW", none, round: false), "a stock with no send noted goes on the next look");
 }
 
 // RVOL's arithmetic, then, for any symbols given, today's figure from tastytrade's daily candles (read-only).
