@@ -218,6 +218,10 @@ public sealed class ScalpFeedVendor : MultiVendor
 
     public override IList<MessageOpenPosition> GetPositions(CancellationToken token) => this.trading?.GetPositions() ?? new List<MessageOpenPosition>();
 
+    // Open P&L in the Positions panel: Quantower asks the connection, as its example connections pass on to their
+    // trading part. Without this the Gross P/L column stayed blank (2026-12-04).
+    public override PnL CalculatePnL(PnLRequestParameters parameters) => this.trading?.CalculatePnL(parameters) ?? base.CalculatePnL(parameters);
+
     public override IList<MessageTrade> GetTrades(TradesHistoryRequestParameters parameters) => this.trading?.GetTrades(parameters) ?? new List<MessageTrade>();
 
     /// <summary>

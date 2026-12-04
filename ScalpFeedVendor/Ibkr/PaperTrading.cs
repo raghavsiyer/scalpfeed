@@ -30,6 +30,7 @@ internal sealed class PaperTrading : ITraderSink
     private readonly Action<Message> push;
     private readonly string vendorKey;
     private readonly ConcurrentDictionary<string, DateTime> positionOpened = new();
+    private readonly ConcurrentDictionary<string, bool> pnlLogged = new();   // positions whose first P&L request was logged
 
     // Each position's quantity before the fills IBKR gave, worked out once from its positions and those fills, so a
     // trade can say whether it opened or closed. A position first traded after that starts flat.
@@ -104,6 +105,40 @@ internal sealed class PaperTrading : ITraderSink
 
     public IList<MessageOpenPosition> GetPositions() =>
         this.trader?.Positions().Select(this.PositionMessage).ToList() ?? [];
+
+    /// <summary>
+    /// An open position's P&L for the Positions panel's Gross P/L (your report, 2026-12-04: blank on every position,
+    /// still blank once the account had a currency). Quantower asks the connection for it (Core.CalculatePnL "from
+    /// open connection. Otherwise returns null"), and its example connections answer themselves; this one never did.
+    /// The price difference times the shares, in USD, at the close price Quantower gives, else at the price the
+    /// position would close at now (the bid for a long, the ask for a short), else the last trade. Fees aren't in it,
+    /// as the position line has none (EntryPrice). Null when there's no price yet.
+    /// </summary>
+    public PnL CalculatePnL(PnLRequestParameters p)
+    {
+        bool isLong = p.Side == Side.Buy;
+        double close = p.ClosePrice;
+        if (!(close > 0))
+            close = isLong ? p.Symbol?.Bid ?? double.NaN : p.Symbol?.Ask ?? double.NaN;
+        if (!(close > 0))
+            close = p.Symbol?.Last ?? double.NaN;
+
+        double lot = p.Symbol?.LotSize is > 0 and var size ? size : 1;
+        var pnl = OpenPnl(isLong, p.OpenPrice, close, p.Quantity * lot);
+        if (p.PositionId is { } id && this.pnlLogged.TryAdd(id, true))
+            Log.Info($"[trade] open P&L asked for {id}: open {p.OpenPrice}, close {p.ClosePrice} (used {close}), {p.Quantity} shares: {(pnl is { } v ? v.ToString("0.00", CultureInfo.InvariantCulture) : "no price yet")}");
+        if (pnl is not { } gross)
+            return null;
+
+        return new PnL
+        {
+            GrossPnL = new PnLItem { AssetID = Usd, Value = gross, ValuePercent = gross / (p.OpenPrice * p.Quantity * lot) },
+        };
+    }
+
+    /// <summary>A position's P&L if it closed at *close*; null without both prices and shares.</summary>
+    internal static double? OpenPnl(bool isLong, double open, double close, double shares) =>
+        open > 0 && close > 0 && shares > 0 ? (close - open) * shares * (isLong ? 1 : -1) : null;
 
     /// <summary>
     /// The fills IBKR has given (today's and those since), as trades, those in the range asked for and of the symbols
