@@ -524,6 +524,10 @@ internal sealed class PaperTrading : ITraderSink
     {
         AccountId = account,
         AccountName = $"{account} (IBKR paper)",
+        // The account's currency, USD like the symbols' quotes, as Quantower's OKEx example connection names its
+        // own. The account had none, and the Positions panel showed no open P&L for any position (your report,
+        // 2026-12-04); Quantower works a position's P&L out itself, so the missing currency is the suspect.
+        AssetId = Usd,
         Balance = Value(values, "NetLiquidation"),
         NettingType = NettingType.OnePosition,
         AccountAdditionalInfo =
