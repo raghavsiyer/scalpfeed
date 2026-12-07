@@ -568,7 +568,9 @@ internal sealed class IbkrBridge : IIbkrSink
         state.LuldLoggedUpper = band.Upper;
         Log.Info($"[luld] {state.Streamer} bands {band.Lower}/{band.Upper}, reference {band.Reference:0.####}, " +
                  $"{(state.IsTier1 ? "Tier 1" : "Tier 2")}, prev close {state.PrevClose}" +
-                 (band.Exact ? "" : ", picked up mid-session so it can be off by up to 1%"));
+                 (band.Exact ? ""
+                     : band.Unconfirmed ? ", from the first print as the opening cross hasn't come yet, so it can be well off"
+                     : ", picked up mid-session or without the opening cross, so it can be off by up to 1%"));
     }
 
     /// <param name="venueBest">Scratch space, filled here with each venue's own best price on this side, whose row shows at any size.</param>

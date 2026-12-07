@@ -323,6 +323,7 @@ internal sealed class FeedFrameParser
                 r.OddLot = reader.TokenType == JsonTokenType.String && PrintFilter.IsTastytradeOddLot(reader.ValueSpan);
                 r.OffMarket = reader.TokenType == JsonTokenType.String && PrintFilter.IsTastytradeOffMarket(reader.ValueSpan);
                 r.Reopening = reader.TokenType == JsonTokenType.String && PrintFilter.IsReopening(reader.ValueSpan);
+                r.Opening = reader.TokenType == JsonTokenType.String && PrintFilter.IsOpening(reader.ValueSpan);
                 break;
         }
     }

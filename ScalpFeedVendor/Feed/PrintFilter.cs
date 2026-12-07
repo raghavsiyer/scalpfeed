@@ -66,6 +66,14 @@ internal static class PrintFilter
     public static bool IsReopening(ReadOnlySpan<byte> conditions) => conditions.IndexOf((byte)'5') >= 0;
 
     /// <summary>
+    /// Condition O, Opening Prints: the listing market's opening cross. On tastytrade's four-character codes it's the
+    /// second, where Re-Opening Prints puts its 5 (@5 X), so Nasdaq's opening cross should read @O X. Not yet confirmed:
+    /// the depth recordings keep no condition codes. If it reads otherwise, the day's band stays unconfirmed until the
+    /// mean first moves its reference (LuldBand).
+    /// </summary>
+    public static bool IsOpening(ReadOnlySpan<byte> conditions) => conditions.Length > 1 && conditions[1] == (byte)'O';
+
+    /// <summary>
     /// IBKR's condition codes for what tastytrade marks invalid and PrintFilter hides, plus special
     /// settlement and out-of-sequence prints. Codes are one character each, with or without spaces
     /// between them (premarket shows TI and FTI). Odd lots (I), sweeps (F) and extended hours (T)

@@ -107,7 +107,7 @@ internal sealed record OrderHotkey(string Keys, bool Buy, double Shares, double 
 /// account's position in it (negative when short), and the shares still to fill in its working buy and sell orders.
 /// </summary>
 /// <param name="LimitDown">The Limit Down its depth shows (LuldBand), or NaN with none.</param>
-/// <param name="LimitDownRough">That one was picked up mid-session, so it can be off by up to 1%.</param>
+/// <param name="LimitDownRough">That one isn't from the opening cross or a reopening (LuldBand.Bands.Exact), so it can be off.</param>
 internal readonly record struct HotkeyQuote(string Symbol, double Bid, double Ask, bool Halted, double Position = 0, double WorkingBuys = 0, double WorkingSells = 0, double LimitDown = double.NaN, bool LimitDownRough = false);
 
 /// <summary>
@@ -259,7 +259,7 @@ internal static class OrderHotkeys
     /// <summary>
     /// The lowest a sell key's limit goes, where its 2.5% would take it lower: Limit Down as the depth shows it (your
     /// request, 2026-11-25), since nothing can trade under it; 0 with none, as before 9:30 and after 16:00 ET. A bid
-    /// already under one that was picked up mid-session shows that one's off, so then it's the bid.
+    /// already under a rough one (LimitDownRough) shows that one's off, so then it's the bid.
     /// </summary>
     public static double SellFloor(HotkeyQuote stock) =>
         !(stock.LimitDown > 0) ? 0 : stock.LimitDownRough && stock.Bid > 0 ? Math.Min(stock.LimitDown, stock.Bid) : stock.LimitDown;

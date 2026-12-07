@@ -76,6 +76,9 @@ internal sealed class FeedRow
     /// <summary>Condition 5: the listing market's reopening auction after a halt or pause.</summary>
     public bool Reopening;
 
+    /// <summary>Condition O: the listing market's opening cross (<see cref="PrintFilter.IsOpening"/>).</summary>
+    public bool Opening;
+
     /// <summary>Arrival time of the frame, in UTC ticks, stamped before parsing.</summary>
     public long ArrivalUtcTicks;
 
@@ -111,6 +114,7 @@ internal sealed class FeedRow
         this.OddLot = false;
         this.OffMarket = false;
         this.Reopening = false;
+        this.Opening = false;
     }
 }
 

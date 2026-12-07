@@ -850,6 +850,10 @@ internal sealed class TastytradeMarketVendor : Vendor, IFeedSink
         state.LastPrintIndex = row.Index;
         CountTrade(state, row);
 
+        // Nasdaq's opening cross is the day's first LULD reference, even when IBKR's copy of it went on the tape first.
+        if (row.Opening && row.Exchange == 'Q')
+            state.Luld.OnOpeningPrint(row.Price, FeedClock.UtcNowTicks);
+
         // Overnight prints (code O) aren't on IBKR's SMART tape, so they show whichever tape is on.
         // Late reports can't show IBKR's tape has stopped, so only a fresh print starts its clock.
         if (this.ibkr is { IsMerged: true })

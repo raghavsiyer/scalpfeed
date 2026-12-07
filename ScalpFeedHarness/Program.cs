@@ -3997,15 +3997,24 @@ async Task RunLuld()
     var eastern = TimeZoneInfo.FindSystemTimeZoneById("Eastern Standard Time");
     long Et(int h, int m, double s, int day = 11) =>
         TimeZoneInfo.ConvertTimeToUtc(new DateTime(2026, 11, day, h, m, 0, DateTimeKind.Unspecified), eastern).Ticks + (long)(s * TimeSpan.TicksPerSecond);
+    // A rough band shows ~, an unconfirmed one ? (in the depth both read ~).
     string Show(LuldBand b, long t, double prevClose, bool tier1 = false) =>
-        b.TryGetBands(t, prevClose, tier1, out var x) ? $"{x.Lower}/{x.Upper} ref {x.Reference:0.####}{(x.Exact ? "" : " ~")}" : "none";
+        b.TryGetBands(t, prevClose, tier1, out var x) ? $"{x.Lower}/{x.Upper} ref {x.Reference:0.####}{(x.Exact ? "" : x.Unconfirmed ? " ?" : " ~")}" : "none";
+
+    // The listing market's opening cross, a round lot on the tape as well.
+    void Open(LuldBand b, double price, long t)
+    {
+        b.OnOpeningPrint(price, t);
+        b.OnTrade(price, t, true);
+    }
 
     var luld = new LuldBand();
     luld.OnTrade(9.80, Et(9, 0, 0), true);
+    luld.OnOpeningPrint(9.80, Et(9, 0, 0));
     Check(Show(luld, Et(9, 10, 0), 9.50) == "none", "no band in premarket, and premarket prints don't count");
 
-    luld.OnTrade(10.00, Et(9, 30, 5), true);
-    Check(Show(luld, Et(9, 30, 6), 9.50) == "9/11 ref 10", $"the first print from 9:30 sets the reference: Tier 2 over $3 is 10% ({Show(luld, Et(9, 30, 6), 9.50)})");
+    Open(luld, 10.00, Et(9, 30, 5));
+    Check(Show(luld, Et(9, 30, 6), 9.50) == "9/11 ref 10", $"the opening cross sets the reference: Tier 2 over $3 is 10% ({Show(luld, Et(9, 30, 6), 9.50)})");
     Check(Show(luld, Et(9, 30, 6), 9.50, tier1: true) == "9.5/10.5 ref 10", "Tier 1 over $3 is 5%");
 
     for (int i = 0; i < 10; i++)
@@ -4095,7 +4104,7 @@ async Task RunLuld()
     Check(PrintFilter.IsReopening("@5 X"u8) && PrintFilter.IsReopening("@5 x"u8) && !PrintFilter.IsReopening("@  o"u8) && !PrintFilter.IsReopening("F I"u8), "condition 5 marks a reopening print");
 
     var low = new LuldBand();
-    low.OnTrade(2.50, Et(9, 30, 1), true);
+    Open(low, 2.50, Et(9, 30, 1));
     Check(Show(low, Et(10, 0, 0), 2.10) == "2/3 ref 2.5", "prev close from $0.75 to $3 is 20%");
     Check(Show(low, Et(15, 36, 0), 2.10) == "1.5/3.5 ref 2.5", "doubled in the last 25 minutes for Tier 2 under $3");
     Check(Show(low, Et(16, 0, 0), 2.10) == "none", "no band from 16:00");
@@ -4107,15 +4116,59 @@ async Task RunLuld()
     Check(!big.TryGetBands(Et(15, 36, 0), 19.00, false, out var bigBand) || !bigBand.Exact, "a symbol first seen mid-session is marked as rough");
 
     var penny = new LuldBand();
-    penny.OnTrade(0.50, Et(9, 30, 1), true);
+    Open(penny, 0.50, Et(9, 30, 1));
     Check(Show(penny, Et(10, 0, 0), 0.48) == "0.35/0.65 ref 0.5", "under $0.75, the lesser of $0.15 or 75%: $0.15 here");
     var subpenny = new LuldBand();
-    subpenny.OnTrade(0.10, Et(9, 30, 1), true);
+    Open(subpenny, 0.10, Et(9, 30, 1));
     Check(Show(subpenny, Et(10, 0, 0), 0.09) == "0.03/0.18 ref 0.1", "and 75% here, rounded to the penny");
     Check(Show(subpenny, Et(15, 40, 0), 0.09) == "none/0.25 ref 0.1".Replace("none", "NaN"), "a lower band at or under zero isn't there");
 
-    luld.OnTrade(12.00, Et(9, 30, 3, day: 12), true);
+    Open(luld, 12.00, Et(9, 30, 3, day: 12));
     Check(Show(luld, Et(9, 30, 4, day: 12), 13.0) == "10.8/13.2 ref 12", "a new day starts over");
+
+    // WFF 2026-12-07 (prev close 0.7151, so +/-$0.15): an ARCA print at 1.70 came at 9:30:00.26, and Nasdaq's opening
+    // cross at 1.60 reached tastytrade's tape 3.5 s late. The SIPs' bands were 1.45/1.75 from the cross; taking the first
+    // print as the opening price showed 1.55/1.85 for 30 s, with every bid under 1.55 hidden.
+    var wff = new LuldBand();
+    wff.OnTrade(1.70, Et(9, 30, 0.26), true);
+    Check(Show(wff, Et(9, 30, 1), 0.7151) == "1.55/1.85 ref 1.7 ?", $"the first print stands in for the opening price, unconfirmed ({Show(wff, Et(9, 30, 1), 0.7151)})");
+    Check(wff.TryGetBands(Et(9, 30, 1), 0.7151, false, out var standIn) && !standIn.Exact && standIn.Unconfirmed, "and so not exact: rough for the sell keys");
+    var wffBids = new List<IbkrDepthRow> { new(1.58, 500, "NSDQ"), new(1.55, 300, "ARCA"), new(1.50, 1000, "NSDQ"), new(1.46, 200, "EDGX") };
+    LuldBand.Within(wffBids, standIn, true, inBand);
+    Check(inBand.Count == wffBids.Count, $"an unconfirmed band hides no rows: the bids under its 1.55 stay ({Prices(inBand)})");
+    Check(ResSide.FromBand(wff, 1.80, Et(9, 30, 1)) == ResSide.Unknown, "nor says which way a halt went");
+    for (int i = 0; i < 5; i++)
+        wff.OnTrade(1.60, Et(9, 30, 1 + (i * 0.5)), true);
+    Open(wff, 1.60, Et(9, 30, 3.5));
+    Check(Show(wff, Et(9, 30, 4), 0.7151) == "1.45/1.75 ref 1.6", $"the opening cross replaces it, exact, when it comes ({Show(wff, Et(9, 30, 4), 0.7151)})");
+    Check(Show(wff, Et(9, 30, 31), 0.7151) == "1.45/1.75 ref 1.6", $"keeping the prints since 9:30 in the mean, 0.9% away at 9:30:30, so it stands ({Show(wff, Et(9, 30, 31), 0.7151)})");
+    Check(ResSide.FromBand(wff, 1.80, Et(9, 30, 31)) == ResSide.Up, "and now says which way a halt went");
+    wff.OnOpeningPrint(1.65, Et(9, 30, 40));
+    Check(Show(wff, Et(9, 30, 41), 0.7151) == "1.45/1.75 ref 1.6", "a second opening print changes nothing");
+
+    // With no cross on the tape (a listing elsewhere, or a code that doesn't read @O X), the stand-in stays
+    // unconfirmed until the mean moves it; the SIPs' reference is then within about 1% of the mean too.
+    var noCross = new LuldBand();
+    noCross.OnTrade(1.70, Et(9, 30, 0.26), true);
+    for (int i = 0; i < 5; i++)
+        noCross.OnTrade(1.60, Et(9, 30, 1 + (i * 0.5)), true);
+    Check(Show(noCross, Et(9, 30, 30), 0.7151) == "1.55/1.85 ref 1.7 ?", "a stand-in with no cross stays unconfirmed for its 30 s");
+    string fromMean = Show(noCross, Et(9, 30, 31), 0.7151);
+    Check(fromMean == "1.47/1.77 ref 1.6167 ~", $"then moves to the mean and is rough ({fromMean})");
+    noCross.OnOpeningPrint(1.60, Et(9, 30, 40));
+    Check(Show(noCross, Et(9, 30, 41), 0.7151) == fromMean, "and a cross after that changes nothing, as the SIPs' reference has followed the mean");
+
+    var late = new LuldBand();
+    late.OnTrade(2.00, Et(9, 30, 1), true);
+    late.OnOpeningPrint(1.90, Et(9, 35, 1));
+    Check(Show(late, Et(9, 35, 2), 2.00) == "1.6/2.4 ref 2 ?", "an opening print five minutes in doesn't count");
+    var picked = new LuldBand();
+    picked.OnTrade(2.00, Et(9, 31, 1), true);
+    Check(Show(picked, Et(9, 31, 2), 2.00) == "1.6/2.4 ref 2 ~", "a first print a minute in is a symbol picked up mid-session: rough, not unconfirmed");
+
+    Check(PrintFilter.IsOpening("@O X"u8) && PrintFilter.IsOpening("@O x"u8) && !PrintFilter.IsOpening("@  o"u8) && !PrintFilter.IsOpening("@5 X"u8)
+          && !PrintFilter.IsOpening("@F  "u8) && !PrintFilter.IsOpening(""u8), "condition O, second of tastytrade's four, marks the opening cross");
+    Check(!PrintFilter.IsTastytradeOffMarket("@O X"u8) && !PrintFilter.IsTastytradeOddLot("@O X"u8), "and it's an ordinary round lot on the tape");
 
     // Which side the Res row goes on (2026-11-17): the asks for a halt up, the bids for a halt down.
     var run = new LuldBand();
@@ -5946,6 +5999,7 @@ void RunPrintFilter(string[] captures)
     Check(Shows("@  L", true, 10, 9.99, 10.01, double.NaN) && Shows("@  B", true, 10, 9.99, 10.01, double.NaN),
         "Sold Last and a bunched trade still show: regular sales in this layout, and IBKR's list keeps L too");
     Check(Shows("@5 X", true, 10, 9.99, 10.01, double.NaN), "a reopening round lot still shows");
+    Check(Shows("@O X", true, 10, 9.99, 10.01, double.NaN), "and so does an opening cross");
     Check(Shows("@5 x", false, 10, 9.99, 10.01, double.NaN) && Shows("@6 o", false, 10, 9.99, 10.01, double.NaN),
         "a reopening or closing odd lot now shows, as IBKR's does");
     Check(!Shows("@5 x", false, 12, 9.99, 10.01, double.NaN), "but held to the same 3% guard as any odd lot");

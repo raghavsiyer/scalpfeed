@@ -9,11 +9,19 @@ namespace ScalpFeedVendor.Feed;
 /// it stays. Band = reference +/- reference x percentage, rounded to the penny, the percentage set by the
 /// previous close and tier. 9:30-16:00 ET only.
 ///
-/// Where this can differ from the SIPs': the opening price is taken as the first eligible print from 9:30,
-/// not the primary market's official open; eligible means a round lot that isn't off-market; IBKR rounds
+/// The opening price is the listing market's opening cross, its print marked condition O (Opening Prints). Until
+/// that print comes, the first eligible print from 9:30 stands in, marked unconfirmed: it can be well off, since the
+/// cross can print away from the market and its report can come late. On WFF 2026-12-07 an ARCA print at 1.70 came
+/// at 9:30:00.26, while Nasdaq's cross at 1.60 reached tastytrade's tape 3.5 s late; the bands read 1.55/1.85 for
+/// 30 s against the SIPs' 1.45/1.75, and 192 round lots printed under that Limit Down. An unconfirmed band hides no
+/// depth rows (Within) and counts as rough everywhere else. The cross only comes on tastytrade's tape, Nasdaq's and
+/// FINRA's prints, so a listing on another exchange stays unconfirmed until the mean first moves the reference.
+///
+/// Where this can differ from the SIPs': eligible means a round lot that isn't off-market; IBKR rounds
 /// some prices to the cent; trades are timed on arrival, about 0.3 s after the SIPs see them. A symbol
 /// picked up mid-session starts from its first print, so until a reopening or the next day its band can be
-/// off by up to about 1% of the price, and its rows carry a ~ (Limit Up ~, Limit Down ~).
+/// off by up to about 1% of the price, and its rows carry a ~ (Limit Up ~, Limit Down ~). So does a band whose
+/// unconfirmed opening reference has moved to the mean: the SIPs' is then within about 1% of that mean too.
 ///
 /// After a pause the listing market's reopening auction prints (condition 5) about 0.2 s before IBKR's
 /// halt flag clears (NXXT 2026-11-11: auction prints at 13:56:40.190 ET, tastytrade's status 13:56:40.357),
@@ -32,6 +40,9 @@ internal sealed class LuldBand
     private static readonly TimeSpan SessionClose = new(16, 0, 0);
     private static readonly TimeSpan DoubledFrom = new(15, 35, 0);
     private static readonly TimeSpan OpeningGrace = TimeSpan.FromMinutes(1);
+
+    // The plan's limit for the opening: with no opening price five minutes in, the first reference is the mean.
+    private static readonly TimeSpan OpeningWindow = TimeSpan.FromMinutes(5);
     private static readonly long WindowTicks = TimeSpan.FromMinutes(5).Ticks;
     private static readonly long MinHoldTicks = TimeSpan.FromSeconds(30).Ticks;
     private static HashSet<string> tier1 = new(StringComparer.OrdinalIgnoreCase);
@@ -46,8 +57,14 @@ internal sealed class LuldBand
     private bool awaitingReopen;
     private bool flagStillUp;
     private bool exact;
+    private bool unconfirmed;
 
-    public readonly record struct Bands(double Lower, double Upper, double Reference, bool Exact);
+    /// <param name="Exact">From the opening cross or a reopening auction, as the SIPs' is; otherwise rough, shown with a ~.</param>
+    /// <param name="Unconfirmed">
+    /// The day's first reference from an ordinary print, before the listing market's opening print came: it can be off
+    /// by more than a rough band's 1%. Never Exact.
+    /// </param>
+    public readonly record struct Bands(double Lower, double Upper, double Reference, bool Exact, bool Unconfirmed = false);
 
     /// <summary>What a band's row says in the depth: Limit Up or Limit Down, with a ~ when it's rough.</summary>
     public static string Label(bool upper, bool exact) => Labels[(upper ? 1 : 0) + (exact ? 0 : 2)];
@@ -62,13 +79,14 @@ internal sealed class LuldBand
     /// or Limit Up): bids priced below the lower band and asks above the upper, resting orders that can't trade
     /// while the band stands. Rows at the band itself stay. A rough band (Exact false) can be off by up to 1% of the
     /// price either way, so rows within 1% past it stay too, rather than hide orders the real band may allow; with
-    /// no lower band (a reference so low it would be 0 or less), the bids all stay.
+    /// no lower band (a reference so low it would be 0 or less), the bids all stay, and so does every row while the
+    /// band is unconfirmed, which can be off by far more (WFF 2026-12-07: 6%, with the bid under its Limit Down).
     /// </summary>
     public static void Within(List<IbkrDepthRow> rows, Bands band, bool bids, List<IbkrDepthRow> into)
     {
         into.Clear();
         double edge = bids ? band.Lower : band.Upper;
-        if (!(edge > 0))
+        if (!(edge > 0) || band.Unconfirmed)
         {
             into.AddRange(rows);
             return;
@@ -105,6 +123,30 @@ internal sealed class LuldBand
     }
 
     /// <summary>
+    /// The listing market's opening cross (condition O), as tastytrade's tape carries it, whichever feed's copy went on
+    /// the tape: the day's first reference price. It counts once, within the plan's five minutes, and only over no
+    /// reference or the unconfirmed stand-in; once the mean has moved that, the SIPs' reference has followed the mean
+    /// as well. The trades since 9:30 stay in the mean. Called before the print's own OnTrade, if it has one.
+    /// </summary>
+    public void OnOpeningPrint(double price, long utcTicks)
+    {
+        if (!(price > 0) || !InSession(utcTicks, out var et) || et.TimeOfDay - SessionOpen >= OpeningWindow)
+            return;
+
+        lock (this.gate)
+        {
+            this.StartDay(et.Date);
+            if (this.halted || this.awaitingReopen || !(double.IsNaN(this.reference) || this.unconfirmed))
+                return;
+
+            this.exact = true;
+            this.unconfirmed = false;
+            this.reference = price;
+            this.referenceSince = utcTicks;
+        }
+    }
+
+    /// <summary>
     /// A print that went on the tape. Only round lots count toward the reference price; a reopening
     /// print (condition 5) sets it whatever its size.
     /// </summary>
@@ -130,8 +172,12 @@ internal sealed class LuldBand
 
             if (double.IsNaN(this.reference) || this.awaitingReopen || reopensNow)
             {
-                // The opening print, or the reopening one after a pause, is the first reference price.
-                this.exact = this.awaitingReopen || reopensNow || et.TimeOfDay - SessionOpen < OpeningGrace;
+                // The reopening print after a pause is the first reference price (the opening cross's is set by
+                // OnOpeningPrint). Any other print stands in: unconfirmed from the open, since the cross may still be on
+                // its way, and rough when picked up mid-session.
+                bool auction = this.awaitingReopen || reopensNow;
+                this.exact = auction;
+                this.unconfirmed = !auction && et.TimeOfDay - SessionOpen < OpeningGrace;
                 this.reference = price;
                 this.referenceSince = utcTicks;
                 this.awaitingReopen = false;
@@ -165,6 +211,7 @@ internal sealed class LuldBand
             this.flagStillUp = false;
             this.awaitingReopen = false;
             this.exact = false;
+            this.unconfirmed = false;
             this.reference = double.NaN;
             this.window.Clear();
             this.sum = 0;
@@ -195,8 +242,9 @@ internal sealed class LuldBand
 
     /// <summary>
     /// The reference price, for which way a halt beginning now went (ResSide). Only while the band runs and has had
-    /// a round lot in the last five minutes, so a reference left from earlier in the day doesn't count. Asked
-    /// before OnHalt, which stops the band.
+    /// a round lot in the last five minutes, so a reference left from earlier in the day doesn't count, and isn't
+    /// the unconfirmed stand-in for the opening price, which can be on the wrong side of the market. Asked before
+    /// OnHalt, which stops the band.
     /// </summary>
     public bool TryGetRecentReference(long utcTicks, out double reference)
     {
@@ -211,7 +259,7 @@ internal sealed class LuldBand
                 return false;
 
             this.Advance(utcTicks);
-            if (this.window.Count == 0)
+            if (this.window.Count == 0 || this.unconfirmed)
                 return false;
 
             reference = this.reference;
@@ -245,7 +293,7 @@ internal sealed class LuldBand
 
             double upper = (double)Math.Round(r + offset, 2, MidpointRounding.AwayFromZero);
             double lower = (double)Math.Round(r - offset, 2, MidpointRounding.AwayFromZero);
-            bands = new Bands(lower > 0 ? lower : double.NaN, upper, this.reference, this.exact);
+            bands = new Bands(lower > 0 ? lower : double.NaN, upper, this.reference, this.exact, this.unconfirmed);
             return true;
         }
     }
@@ -267,11 +315,15 @@ internal sealed class LuldBand
         this.awaitingReopen = false;
         this.flagStillUp = false;
         this.exact = false;
+        this.unconfirmed = false;
         this.window.Clear();
         this.sum = 0;
     }
 
-    /// <summary>Drops trades older than five minutes, then moves the reference if the plan would.</summary>
+    /// <summary>
+    /// Drops trades older than five minutes, then moves the reference if the plan would. A move ends an unconfirmed
+    /// reference: whatever the opening price was, the SIPs' reference is then within about 1% of the mean as well.
+    /// </summary>
     private void Advance(long utcTicks)
     {
         while (this.window.Count > 0 && this.window.Peek().Ticks <= utcTicks - WindowTicks)
@@ -289,6 +341,7 @@ internal sealed class LuldBand
         {
             this.reference = mean;
             this.referenceSince = utcTicks;
+            this.unconfirmed = false;
         }
     }
 }
