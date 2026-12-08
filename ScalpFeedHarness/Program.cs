@@ -248,6 +248,9 @@ switch (args[0])
     case "printfilter":
         RunPrintFilter(args[1..]);
         break;
+    case "ownorders":
+        RunOwnOrders();
+        break;
     case "scope":
         await RunScope(args[1]);
         break;
@@ -5964,6 +5967,107 @@ async Task RunRefusedCredentials()
     {
         File.Delete(path);
     }
+}
+
+// The paper account's own orders, which IBKR's paper simulator puts in the depth, left out of what Quantower gets
+// (OwnOrderRows), on cases like those in the recordings to 2026-12-07.
+void RunOwnOrders()
+{
+    long start = new DateTime(2026, 12, 7, 15, 0, 0, DateTimeKind.Utc).Ticks;
+    long T(double ms) => start + (long)(ms * TimeSpan.TicksPerMillisecond);
+    string Book(List<IbkrDepthRow> rows) => string.Join(" ", rows.Select(r => $"{r.Price}:{r.Size}:{r.Venue}"));
+    var bidsOut = new List<IbkrDepthRow>();
+    var asksOut = new List<IbkrDepthRow>();
+    var none = new List<OwnOrderRows.Order>();
+
+    // A paper buy of 4,321 shares comes as a NASDAQ row of 432,100.
+    var paper = new OwnOrderRows();
+    var paperBids = new List<IbkrDepthRow> { new(0.1457, 432_100, "NASDAQ"), new(0.1456, 5000, "NSDQ") };
+    var paperAsks = new List<IbkrDepthRow> { new(0.1458, 2000, "ARCA") };
+    paper.Filter(T(0), paperBids, paperAsks, [new(1, true, 4321, 0.1457)], bidsOut, asksOut);
+    Check(Book(bidsOut) == "0.1456:5000:NSDQ" && paper.PaperRowsLeftOut == 1, $"a NASDAQ row, the paper order's own, is left out ({Book(bidsOut)})");
+    Check(Book(asksOut) == "0.1458:2000:ARCA", "and the other side is untouched");
+    paper.Filter(T(10), paperBids, paperAsks, none, bidsOut, asksOut);
+    Check(Book(bidsOut) == "0.1456:5000:NSDQ", "whether or not the order is known: Nasdaq's real book is NSDQ");
+    var small = new OwnOrderRows();
+    small.Filter(T(0), [new(3.21, 500, "NASDAQ"), new(3.20, 1200, "NSDQ")], [new(3.25, 900, "BATS")], none, bidsOut, asksOut);
+    Check(Book(bidsOut) == "3.2:1200:NSDQ", "5 shares left of an order, a NASDAQ row of 500, are gone too");
+
+    // After hours, a sell of 13,137 shares at 0.2115 goes into MEMX's ask there, MEMX's own 11,004 comes back on top,
+    // and the row falls by the 520 the order then fills.
+    var memx = new OwnOrderRows();
+    var memxBids = new List<IbkrDepthRow> { new(0.2110, 3000, "NSDQ") };
+    List<IbkrDepthRow> MemxAsks(double memx) => memx > 0 ? [new(0.2115, memx, "MEMX"), new(0.2120, 500, "NSDQ")] : [new(0.2120, 500, "NSDQ")];
+    var sell = new OwnOrderRows.Order(2, false, 13137, 0.2115);
+    memx.Filter(T(0), memxBids, MemxAsks(0), none, bidsOut, asksOut);
+    memx.Filter(T(5), memxBids, MemxAsks(0), [sell], bidsOut, asksOut);
+    memx.Filter(T(36), memxBids, MemxAsks(13137), [sell], bidsOut, asksOut);
+    Check(Book(asksOut) == "0.212:500:NSDQ" && memx.Found.Count == 1, $"a real venue's row grown by exactly the order's shares just after it went in loses them ({Book(asksOut)})");
+    memx.Filter(T(823), memxBids, MemxAsks(24141), [sell], bidsOut, asksOut);
+    Check(Book(asksOut) == "0.2115:11004:MEMX 0.212:500:NSDQ", $"MEMX's own 11,004 joining it there still shows ({Book(asksOut)})");
+    memx.Filter(T(1752), memxBids, MemxAsks(23621), [sell with { Open = 12617 }], bidsOut, asksOut);
+    Check(Book(asksOut) == "0.2115:11004:MEMX 0.212:500:NSDQ", $"as the order fills, it and the row fall together ({Book(asksOut)})");
+    memx.Filter(T(1800), memxBids, MemxAsks(23001), [sell with { Open = 12617 }], bidsOut, asksOut);
+    Check(Book(asksOut) == "0.2115:10384:MEMX 0.212:500:NSDQ", "a fill the depth shows before the order's status does takes a moment from the venue's own");
+    memx.Filter(T(2024), memxBids, MemxAsks(6840), none, bidsOut, asksOut);
+    Check(Book(asksOut) == "0.2115:6840:MEMX 0.212:500:NSDQ", "once it's done, the row shows whole again");
+
+    var early = new OwnOrderRows();
+    early.Filter(T(0), memxBids, MemxAsks(0), none, bidsOut, asksOut);
+    early.Filter(T(30), memxBids, MemxAsks(13137), none, bidsOut, asksOut);
+    Check(Book(asksOut) == "0.2115:13137:MEMX 0.212:500:NSDQ", "until the order is known here, the row shows");
+    early.Filter(T(60), memxBids, MemxAsks(13137), [sell], bidsOut, asksOut);
+    Check(Book(asksOut) == "0.212:500:NSDQ", "and once it is, the growth just before it still finds it (they come over different connections)");
+
+    // Premarket, a buy limited at 1.57 that IBKR caps comes as 195 more on ARCA's 1.53 bid.
+    List<IbkrDepthRow> CappedBids(double arca) => arca > 0 ? [new(1.53, arca, "ARCA"), new(1.52, 800, "NSDQ")] : [new(1.52, 800, "NSDQ")];
+    var cappedAsks = new List<IbkrDepthRow> { new(1.55, 300, "NSDQ") };
+    var buy = new OwnOrderRows.Order(3, true, 195, 1.57);
+    var capped = new OwnOrderRows();
+    capped.Filter(T(0), CappedBids(400), cappedAsks, none, bidsOut, asksOut);
+    capped.Filter(T(30), CappedBids(595), cappedAsks, [buy], bidsOut, asksOut);
+    Check(Book(bidsOut) == "1.53:400:ARCA 1.52:800:NSDQ", $"at a price IBKR capped it to, short of its limit, too ({Book(bidsOut)})");
+    capped.Filter(T(200), CappedBids(0), cappedAsks, [buy], bidsOut, asksOut);
+    capped.Filter(T(2600), CappedBids(195), cappedAsks, [buy], bidsOut, asksOut);
+    Check(Book(bidsOut) == "1.53:195:ARCA 1.52:800:NSDQ", "a found order whose row goes is let go, so what later stands there shows");
+
+    foreach (var (order, why) in new[]
+    {
+        (new OwnOrderRows.Order(7, true, 196, 1.57), "a row grown by some other number of shares"),
+        (new OwnOrderRows.Order(8, true, 195, 1.50), "one past a buy's limit, where the order can't rest"),
+        (new OwnOrderRows.Order(9, false, 195, 1.50), "one on the other side from the order"),
+    })
+    {
+        var book = new OwnOrderRows();
+        book.Filter(T(0), CappedBids(400), cappedAsks, none, bidsOut, asksOut);
+        book.Filter(T(30), CappedBids(595), cappedAsks, [order], bidsOut, asksOut);
+        Check(Book(bidsOut) == "1.53:595:ARCA 1.52:800:NSDQ", $"not taken: {why}");
+    }
+
+    var late = new OwnOrderRows();
+    late.Filter(T(0), CappedBids(400), cappedAsks, [buy], bidsOut, asksOut);
+    late.Filter(T(2500), CappedBids(595), cappedAsks, [buy], bidsOut, asksOut);
+    Check(Book(bidsOut) == "1.53:595:ARCA 1.52:800:NSDQ", "nor growth over 2 s after the order was first seen working");
+
+    var before = new OwnOrderRows();
+    before.Filter(T(0), CappedBids(400), cappedAsks, none, bidsOut, asksOut);
+    before.Filter(T(30), CappedBids(595), cappedAsks, none, bidsOut, asksOut);
+    before.Filter(T(400), CappedBids(595), cappedAsks, [buy], bidsOut, asksOut);
+    Check(Book(bidsOut) == "1.53:595:ARCA 1.52:800:NSDQ", "nor growth more than 0.3 s before the order was seen working");
+
+    var roundLot = new OwnOrderRows();
+    roundLot.Filter(T(0), CappedBids(400), cappedAsks, none, bidsOut, asksOut);
+    roundLot.Filter(T(30), CappedBids(600), cappedAsks, [buy with { Open = 200 }], bidsOut, asksOut);
+    Check(Book(bidsOut) == "1.53:600:ARCA 1.52:800:NSDQ", "an order of a round number of hundreds isn't looked for in a venue's row: real ones come all the time");
+    roundLot.Filter(T(60), [new(1.53, 20_000, "NASDAQ"), .. CappedBids(600)], cappedAsks, [buy with { Open = 200 }], bidsOut, asksOut);
+    Check(Book(bidsOut) == "1.53:600:ARCA 1.52:800:NSDQ", "though its NASDAQ row still goes");
+
+    var rest = new OwnOrderRows();
+    rest.Filter(T(0), CappedBids(400), cappedAsks, [buy], bidsOut, asksOut);
+    rest.Filter(T(3000), CappedBids(400), cappedAsks, [buy with { Open = 95 }], bidsOut, asksOut);
+    rest.Filter(T(3040), CappedBids(495), cappedAsks, [buy with { Open = 95 }], bidsOut, asksOut);
+    Check(Book(bidsOut) == "1.53:400:ARCA 1.52:800:NSDQ" && rest.Found.Count == 1,
+        $"what's left after a fill, resting later, is looked for again from the fill ({Book(bidsOut)})");
 }
 
 // What the tape's filter does to each kind of print, then what it does to real recordings.

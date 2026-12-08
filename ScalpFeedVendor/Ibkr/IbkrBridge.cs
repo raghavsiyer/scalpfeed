@@ -66,6 +66,14 @@ internal sealed class IbkrBridge : IIbkrSink
     private readonly List<IbkrDepthRow> asksWithRes = new();
     private readonly Dictionary<string, double> venueBest = new(StringComparer.Ordinal);
 
+    // IBKR's receive thread only: the book less the paper account's own orders (OwnOrderRows), one finder per IBKR symbol.
+    private readonly Dictionary<string, OwnOrderRows> ownRows = new(StringComparer.Ordinal);
+    private readonly HashSet<string> paperRowsLogged = new(StringComparer.Ordinal);
+    private readonly List<IbkrOrder> ownOrders = new();
+    private readonly List<OwnOrderRows.Order> ownWorking = new();
+    private readonly List<IbkrDepthRow> bidsNotOwn = new();
+    private readonly List<IbkrDepthRow> asksNotOwn = new();
+
     private IbkrClient client;
     private DateTime notLiveSinceUtc;
 
@@ -250,10 +258,41 @@ internal sealed class IbkrBridge : IIbkrSink
     {
         if (this.statesByIbkr.TryGetValue(symbol, out var state) && state.DepthOn)
         {
+            // The recording keeps IBKR's rows as they came, the account's own orders included.
             if (state.LastOn && FeedRecorder.On)
                 FeedRecorder.Depth(state.Streamer, bids, asks);
-            this.PushBook(state, bids, asks);
+            this.LeaveOutOwnOrders(symbol, state, bids, asks);
+            this.PushBook(state, this.bidsNotOwn, this.asksNotOwn);
         }
+    }
+
+    /// <summary>
+    /// The book less the paper account's own working orders, which IBKR's paper simulator puts in it (OwnOrderRows),
+    /// into bidsNotOwn and asksNotOwn.
+    /// </summary>
+    private void LeaveOutOwnOrders(string symbol, SymbolState state, List<IbkrDepthRow> bids, List<IbkrDepthRow> asks)
+    {
+        if (!this.ownRows.TryGetValue(symbol, out var own))
+            this.ownRows[symbol] = own = new OwnOrderRows();
+
+        this.ownOrders.Clear();
+        TraderSession.Current?.WorkingOrders(symbol, this.ownOrders);
+        this.ownWorking.Clear();
+        foreach (var order in this.ownOrders)
+        {
+            bool limited = order.Type is "LMT" or "STP LMT";
+            this.ownWorking.Add(new OwnOrderRows.Order(order.Id, order.Buy, order.Quantity - order.Filled, limited ? order.LimitPrice : double.NaN));
+        }
+
+        own.Filter(FeedClock.UtcNowTicks, bids, asks, this.ownWorking, this.bidsNotOwn, this.asksNotOwn);
+        foreach (var (id, buy, shares, venue, price) in own.Found)
+        {
+            Log.Info($"[depth] {state.Streamer} order {id}'s {shares:N0} shares are in {VenueTops.Label(venue)}'s {(buy ? "bid" : "ask")} at {price}, " +
+                     "left out of the depth until it's done");
+        }
+
+        if (own.PaperRowsLeftOut > 0 && this.paperRowsLogged.Add(symbol))
+            Log.Info($"[depth] {state.Streamer} has IBKR's NASDAQ rows, the paper account's own orders, left out of the depth");
     }
 
     public void OnIbkrHalted(string symbol, int halted)

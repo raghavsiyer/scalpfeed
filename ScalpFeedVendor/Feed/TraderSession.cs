@@ -15,6 +15,9 @@ internal static class TraderSession
     private static ITraderSink owner;
     private static Timer releaseTimer;
 
+    /// <summary>The trader while one is running, for reading its orders from elsewhere (OwnOrderRows); null otherwise.</summary>
+    public static IbkrTrader Current => Volatile.Read(ref trader);
+
     /// <summary>Returns the trader, or null if IBKR is turned off in ibkr.json.</summary>
     public static IbkrTrader Attach(ITraderSink sink, IbkrConfig config = null)
     {

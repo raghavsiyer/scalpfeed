@@ -171,6 +171,20 @@ internal sealed class IbkrTrader
             return this.orders.Values.Where(o => !o.IsDone).ToList();
     }
 
+    /// <summary>The working orders in one symbol, into <paramref name="into"/> (cleared first), without allocating: for each depth update.</summary>
+    public void WorkingOrders(string symbol, List<IbkrOrder> into)
+    {
+        into.Clear();
+        lock (this.gate)
+        {
+            foreach (var order in this.orders.Values)
+            {
+                if (!order.IsDone && order.Symbol == symbol)
+                    into.Add(order);
+            }
+        }
+    }
+
     public IReadOnlyList<IbkrPosition> Positions()
     {
         lock (this.gate)
