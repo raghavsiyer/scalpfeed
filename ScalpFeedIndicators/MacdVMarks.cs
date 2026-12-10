@@ -68,16 +68,16 @@ internal sealed class MacdVMarks
             this.crossovers.Set(bar, gap);
     }
 
-    public void Paint(PaintChartEventArgs args, IChart chart, HistoricalData history, string symbol)
+    /// <param name="converter">The chart's converter in dollars (ChartScale), null when the chart's scale can't be worked out.</param>
+    public void Paint(PaintChartEventArgs args, IChart chart, HistoricalData history, string symbol, IChartWindowCoordinatesConverter converter)
     {
         try
         {
             var window = chart?.MainWindow;
             var graphics = args?.Graphics;
-            if (window == null || graphics == null || history == null)
+            if (window == null || graphics == null || history == null || converter == null)
                 return;
 
-            var converter = window.CoordinatesConverter;
             Rectangle area = window.ClientRectangle;
             int count = history.Count;
             int from = Math.Max(1, (int)converter.GetBarIndex(converter.GetTime(area.Left)) - 1);

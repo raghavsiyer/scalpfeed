@@ -266,6 +266,9 @@ switch (args[0])
     case "zoomlimit":
         RunZoomLimit();
         break;
+    case "logscale":
+        RunLogScale();
+        break;
     case "vpoc":
         await RunVpoc();
         break;
@@ -1781,6 +1784,28 @@ void RunMacdV()
 
     m.Update(Min(5), 4, 4, 4);
     Check(m.Line == 0 && m.Signal == 0, "an earlier bar, as when the chart reloads, starts it over");
+}
+
+// Quantower's log price scale (LogScale, 2026-12-02): a price turned into the scale's own number from the chart's start
+// price and back, for everything drawn at a price. The numbers are TWG's charts and Quantower's own tags that day.
+void RunLogScale()
+{
+    bool Near(double a, double b) => Math.Abs(a - b) < 0.005;
+    Check(Near(LogScale.ToChart(2.2753, 40.17, 2), -4.14) && Near(LogScale.ToChart(1.8976, 40.17, 2), -4.40) && Near(LogScale.ToChart(3.161, 40.17, 2), -3.67),
+        "from the first bar's close (40.17, the 15m chart): -4.14, -4.40 and -3.67, as Quantower's tags read");
+    Check(Near(LogScale.ToChart(4.13, 3.80, 2), 0.12) && Near(LogScale.ToChart(4.07, 3.80, 2), 0.10) && Near(LogScale.ToChart(3.62, 3.80, 2), -0.07) && LogScale.ToChart(3.80, 3.80, 2) == 0,
+        "from the day's open (3.80, the 10s chart): 0.12, 0.10 and -0.07 for lines at about 4.13, 4.07 and 3.62, as its tags read, and the open itself at 0");
+    Check(Near(LogScale.ToChart(8, 1, 2), 3) && Near(LogScale.ToChart(1000, 1, 10), 3), "in the scale's own log base");
+    Check(new[] { 0.0123, 0.5, 3.80, 4.4321, 270, 17280.9 }.All(p => Math.Abs(LogScale.FromChart(LogScale.ToChart(p, 3.80, 2), 3.80, 2) - p) < p * 1e-12)
+          && Near(LogScale.FromChart(0.6237, 3.80, 2), 3.80 * Math.Pow(2, 0.6237)),
+        "back from the scale's number to the price, as a mouse position on the chart is read");
+    Check(double.IsNaN(LogScale.ToChart(0, 3.8, 2)) && double.IsNaN(LogScale.ToChart(4, double.NaN, 2)) && double.IsNaN(LogScale.ToChart(4, 3.8, 1))
+          && double.IsNaN(LogScale.FromChart(double.NaN, 3.8, 2)) && double.IsNaN(LogScale.FromChart(0.1, 0, 2)),
+        "no number for no price, no start price or a log base of 1, either way");
+    Check(LogScale.Start(LogScale.FromDayStart, 3.80, 40.17) == 3.80 && LogScale.Start(LogScale.FromDataStart, 3.80, 40.17) == 40.17,
+        "begin of the day is the day's open; begin of the data, the first bar's close");
+    Check(double.IsNaN(LogScale.Start(0, 3.80, 40.17)) && double.IsNaN(LogScale.Start(LogScale.FromDayStart, double.NaN, 40.17)) && double.IsNaN(LogScale.Start(LogScale.FromDayStart, 0, 40.17)),
+        "no start price for another setting, or before the day has an open: nothing drawn at a wrong height");
 }
 
 // The float from stockanalysis.com through Firecrawl, against canned answers: nothing is sent anywhere.

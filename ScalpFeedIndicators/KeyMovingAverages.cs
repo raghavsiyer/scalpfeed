@@ -691,7 +691,7 @@ public sealed class KeyMovingAverages : Indicator
         if (this.ShowVpoc)
             this.vpoc?.Paint(args);
         if (this.showMacdV)
-            this.macdV.Paint(args, this.CurrentChart, this.HistoricalData, this.Symbol?.Name);
+            this.macdV.Paint(args, this.CurrentChart, this.HistoricalData, this.Symbol?.Name, ChartScale.Converter(this));
         if (this.ShowRollingCandle)
             this.rollingCandle?.Paint(args);
         if (this.ShowDepthLadder)

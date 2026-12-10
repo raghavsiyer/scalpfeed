@@ -398,7 +398,10 @@ internal sealed class FixedRangeView(Indicator owner)
         if (profile == null && !placing)
             return null;
 
-        var converter = window.CoordinatesConverter;
+        // In dollars on a log scale too (ChartScale, 2026-12-02); none where the chart's scale can't be worked out.
+        var converter = ChartScale.Converter(owner);
+        if (converter == null)
+            return null;
         float left = (float)converter.GetChartX(history[from, SeekOriginHistory.Begin].TimeLeft), right = (float)converter.GetChartX(history[to, SeekOriginHistory.Begin].TimeLeft) + chart.BarsWidth;
         bool hovered;
         int edge;

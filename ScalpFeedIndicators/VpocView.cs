@@ -74,7 +74,10 @@ internal sealed class VpocView(Indicator owner)
                 return;
             }
 
-            var converter = window.CoordinatesConverter;
+            // In dollars on a log scale too (ChartScale); none where the chart's scale can't be worked out.
+            var converter = ChartScale.Converter(owner);
+            if (converter == null)
+                return;
             Rectangle area = window.ClientRectangle;
             int count = history.Count;
             int from = Math.Max(0, (int)converter.GetBarIndex(converter.GetTime(area.Left)) - 1);

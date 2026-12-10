@@ -156,8 +156,10 @@ internal sealed class TapeView(Indicator owner)
             try
             {
                 graphics.SetClip(area);
-                if (recent.Count > 0)
-                    this.DrawDots(graphics, window.CoordinatesConverter, area, recent, now, big, settings);
+                // In dollars on a log scale too (ChartScale); none where the chart's scale can't be worked out.
+                var converter = ChartScale.Converter(owner);
+                if (recent.Count > 0 && converter != null)
+                    this.DrawDots(graphics, converter, area, recent, now, big, settings);
                 if (rows.Count > 0)
                     this.DrawList(graphics, area, rows, big, stock, settings);
             }
