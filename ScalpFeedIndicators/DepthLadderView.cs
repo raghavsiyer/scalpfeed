@@ -471,8 +471,10 @@ internal sealed class DepthLadderView(Indicator owner)
             // With no top on the usual-book scale, a bar can run across the whole chart, but no further.
             double settled = bars[i].Levels.Sum(level => marks.Settled(asks, level));
             double strength = shadeOf(settled);
-            float width = Math.Clamp(lengthOf(settled), 3, area.Width);
-            float shownWidth = Math.Clamp(lengthOf(rows[i].Shares), 3, area.Width);
+            // At least 3 pixels even when the chart's area has no width, as for a moment while it's resized (SPWR, 2026-12-04:
+            // a width of -116 made the clamp throw, and the ladder and LULD bands went missing for that paint).
+            float width = Math.Clamp(lengthOf(settled), 3, Math.Max(3, area.Width));
+            float shownWidth = Math.Clamp(lengthOf(rows[i].Shares), 3, Math.Max(3, area.Width));
             float top = y - (height / 2);
             if (shownWidth > width + 1)
                 graphics.DrawRectangle(outline, right - shownWidth, top, shownWidth - 1, Math.Max(1, height - 1));
@@ -518,7 +520,7 @@ internal sealed class DepthLadderView(Indicator owner)
             if (y < area.Top - MaxRowHeight || y > area.Bottom + MaxRowHeight)
                 continue;
 
-            float width = Math.Clamp(lengthOf(pull.Shares), 3, area.Width);
+            float width = Math.Clamp(lengthOf(pull.Shares), 3, Math.Max(3, area.Width));
             using var pen = new Pen(Color.FromArgb(alpha, settings.Pulled), 1.5f) { DashStyle = DashStyle.Dash };
             graphics.DrawRectangle(pen, right - width, y - (height / 2), width - 1, Math.Max(1, height - 1));
             if (!settings.Sizes)
