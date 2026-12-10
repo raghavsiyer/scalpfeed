@@ -591,7 +591,7 @@ public sealed class KeyMovingAverages : Indicator
 
         if (this.ShowRollingCandle)
         {
-            this.rollingCandle ??= new RollingCandleView(this, () => this.Count > 0 ? this.Time() : null);
+            this.rollingCandle ??= new RollingCandleView(this, () => this.Count > 0 ? this.Time() : null, () => ChartScale.Converter(this));
             this.rollingCandle.Start(this.Symbol, this.RollingCandleSeconds, this.RollingCandleTypicalMinutes,
                 this.RollingCandleFullMultiple, this.RollingCandleGlowMultiple, this.RollingCandleMinShares, this.RollingCandleWidth,
                 this.RollingCandleShade, this.RollingCandleBursts, this.RollingCandleBurstGapMs, this.RollingCandleBurstMultiple, this.RollingCandleBurstMinShares);
