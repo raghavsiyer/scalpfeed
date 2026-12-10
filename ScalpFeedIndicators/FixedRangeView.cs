@@ -55,7 +55,7 @@ internal sealed class FixedRangeView(Indicator owner)
     // IBKR gives 1-second bars for the last 30 minutes, and tastytrade's, for before, count only part of the market.
     private const long SecondsBack = 30 * Minute;
     private const int LiveEveryMs = 500;
-    private static readonly Color Back = Color.FromArgb(225, 14, 14, 18);
+    private static readonly Color Back = Color.FromArgb(225, 23, 23, 23); // #171717, as the chart's plates (2026-12-02)
     private static readonly Color Quiet = Color.FromArgb(120, 130, 145);
     private static readonly Color Anchor = Color.FromArgb(41, 98, 255);
     private static readonly Color Lit = Color.FromArgb(235, 235, 235);

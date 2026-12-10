@@ -218,7 +218,7 @@ internal sealed class TapeView(Indicator owner)
         float x = left ? area.Left + 6 : area.Right - settings.RightGap - width - 6;
         float y = top ? area.Top + 24 : area.Bottom - height - 6;
 
-        using (var back = new SolidBrush(Color.FromArgb(170, 16, 18, 22)))
+        using (var back = new SolidBrush(Color.FromArgb(200, 23, 23, 23))) // #171717, as the chart's plates (2026-12-02)
             graphics.FillRectangle(back, x, y, width, height);
 
         float rowY = y + 3;

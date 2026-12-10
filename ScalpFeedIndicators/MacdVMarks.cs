@@ -15,8 +15,9 @@ internal sealed class MacdVMarks
 {
     public const string BuiltInName = "MACD-V (Volatility Normalisation)";
 
-    private static readonly Color Up = Color.FromArgb(0, 230, 118);
-    private static readonly Color Down = Color.FromArgb(255, 82, 82);
+    // The green and red everything uses (your choice, 2026-12-02).
+    private static readonly Color Up = Color.FromArgb(0, 189, 139);
+    private static readonly Color Down = Color.FromArgb(220, 31, 78);
 
     private readonly MacdV own = new();
     private readonly Crossovers crossovers = new();

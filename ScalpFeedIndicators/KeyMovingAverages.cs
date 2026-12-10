@@ -195,17 +195,18 @@ public sealed class KeyMovingAverages : Indicator
     })]
     public int FixedRangePlacement = FixedRangeOnLeft;
 
+    // Up and down in the green and red everything uses (your choice, 2026-12-02; cyan and pink before), at the same strengths.
     [InputParameter("FRVP up volume", 116)]
-    public Color FixedRangeUp = Color.FromArgb(107, 0, 188, 212);
+    public Color FixedRangeUp = Color.FromArgb(107, 0, 189, 139);
 
     [InputParameter("FRVP down volume", 117)]
-    public Color FixedRangeDown = Color.FromArgb(107, 233, 30, 99);
+    public Color FixedRangeDown = Color.FromArgb(107, 220, 31, 78);
 
     [InputParameter("FRVP value area up", 118)]
-    public Color FixedRangeValueUp = Color.FromArgb(161, 0, 188, 212);
+    public Color FixedRangeValueUp = Color.FromArgb(161, 0, 189, 139);
 
     [InputParameter("FRVP value area down", 119)]
-    public Color FixedRangeValueDown = Color.FromArgb(161, 233, 30, 99);
+    public Color FixedRangeValueDown = Color.FromArgb(161, 220, 31, 78);
 
     [InputParameter("FRVP POC", 120)]
     public bool FixedRangeShowPoc = true;
@@ -223,7 +224,7 @@ public sealed class KeyMovingAverages : Indicator
     public Color FixedRangeValueLines = Color.FromArgb(128, 128, 128);
 
     [InputParameter("FRVP histogram box", 125)]
-    public Color FixedRangeBox = Color.FromArgb(10, 0, 188, 212);
+    public Color FixedRangeBox = Color.FromArgb(10, 0, 189, 139);
 
     // The depth ladder (DepthLadderView, your request, 2026-11-30): the Market Depth panel's book on the chart, bids and
     // asks coloured on one scale. Only while that stock's Market Depth is open: it never asks for depth itself.
@@ -307,11 +308,12 @@ public sealed class KeyMovingAverages : Indicator
     [InputParameter("Depth ladder width (pixels at full colour)", 136, 20, 600, 5, 0)]
     public int DepthLadderWidth = 180;
 
+    // Webull's green and red, as the Quantower theme uses (your choice, 2026-12-02).
     [InputParameter("Depth ladder bid colour", 137)]
-    public Color DepthLadderBid = Color.FromArgb(38, 166, 154);
+    public Color DepthLadderBid = Color.FromArgb(0, 189, 139);
 
     [InputParameter("Depth ladder ask colour", 138)]
-    public Color DepthLadderAsk = Color.FromArgb(239, 83, 80);
+    public Color DepthLadderAsk = Color.FromArgb(220, 31, 78);
 
     [InputParameter("Depth ladder sizes (in hundreds, as Market Depth shows them)", 139)]
     public bool DepthLadderSizes = true;
@@ -419,10 +421,10 @@ public sealed class KeyMovingAverages : Indicator
     public double TapeBigTopPercent = 1;
 
     [InputParameter("Tape buy colour (at or above the ask)", 167)]
-    public Color TapeBuy = Color.FromArgb(46, 204, 113);
+    public Color TapeBuy = Color.FromArgb(0, 189, 139);
 
     [InputParameter("Tape sell colour (at or below the bid)", 168)]
-    public Color TapeSell = Color.FromArgb(231, 76, 60);
+    public Color TapeSell = Color.FromArgb(220, 31, 78);
 
     [InputParameter("Tape colour between the bid and ask", 169)]
     public Color TapeBetween = Color.FromArgb(150, 150, 150);
@@ -480,7 +482,7 @@ public sealed class KeyMovingAverages : Indicator
         this.AddLineSeries("EMA 20", Color.DeepSkyBlue, 1, LineStyle.Solid);
         this.AddLineSeries("EMA 200", Color.MediumPurple, 2, LineStyle.Solid);
         this.AddLineSeries("MA 50", Color.Orange, 1, LineStyle.Solid);
-        this.AddLineSeries("MA 200", Color.Red, 2, LineStyle.Solid);
+        this.AddLineSeries("MA 200", Color.FromArgb(220, 31, 78), 2, LineStyle.Solid);
         this.AddLineSeries("VWAP", Color.Magenta, 2, LineStyle.Solid);
 
         this.SeparateWindow = false;
