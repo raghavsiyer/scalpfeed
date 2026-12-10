@@ -216,14 +216,16 @@ public sealed class KeyMovingAverages : Indicator
     [InputParameter("FRVP POC colour", 121)]
     public Color FixedRangePoc = Color.FromArgb(242, 242, 242);
 
-    [InputParameter("FRVP VAH", 122)]
-    public bool FixedRangeShowVah = false;
+    // Dotted and on (your request, 2026-12-04), in the light grey of the theme's text. New names, not "FRVP VAH", "FRVP
+    // VAL" and "FRVP VAH and VAL colour": workspaces saved those off, and keeping the names would keep them off.
+    [InputParameter("FRVP VAH line (dotted)", 122)]
+    public bool FixedRangeShowVah = true;
 
-    [InputParameter("FRVP VAL", 123)]
-    public bool FixedRangeShowVal = false;
+    [InputParameter("FRVP VAL line (dotted)", 123)]
+    public bool FixedRangeShowVal = true;
 
-    [InputParameter("FRVP VAH and VAL colour", 124)]
-    public Color FixedRangeValueLines = Color.FromArgb(128, 128, 128);
+    [InputParameter("FRVP VAH and VAL line colour", 124)]
+    public Color FixedRangeValueLines = Color.FromArgb(180, 180, 180);
 
     [InputParameter("FRVP histogram box", 125)]
     public Color FixedRangeBox = Color.FromArgb(10, 0, 189, 139);

@@ -5,7 +5,8 @@ namespace ScalpFeedIndicators;
 
 /// <summary>
 /// A stretch of a stock's chart, from its first candle's start to its last one's end; with ExtendRight it's built on to
-/// the newest candle, as TradingView's "Extend right" has it.
+/// the newest candle, as TradingView's "Extend right" has it. A range placed or dragged to end on the newest candle has
+/// it, so its end goes on with every new candle (your request, 2026-12-04).
 /// </summary>
 public readonly record struct FixedRange(long Id, long StartMs, long EndMs, bool ExtendRight = false);
 
@@ -44,12 +45,12 @@ public sealed class FixedRanges
             return this.bySymbol.GetValueOrDefault(symbol, []);
     }
 
-    public FixedRange Add(string symbol, long startMs, long endMs)
+    public FixedRange Add(string symbol, long startMs, long endMs, bool extendRight = false)
     {
         FixedRange added;
         lock (this.gate)
         {
-            added = new FixedRange(++this.lastId, startMs, endMs);
+            added = new FixedRange(++this.lastId, startMs, endMs, extendRight);
             this.bySymbol[symbol] = [.. this.bySymbol.GetValueOrDefault(symbol, []), added];
             this.Save();
         }

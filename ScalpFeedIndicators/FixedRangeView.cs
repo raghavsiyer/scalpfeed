@@ -30,9 +30,9 @@ internal readonly record struct FixedRangeRow(float Top, float Bottom, float Up,
 
 /// <summary>
 /// A range as it's drawn; no rows while its bars are loading. Edge is the one under the pointer or being moved: -1 the
-/// start, 1 the end.
+/// start, 1 the end. HighY and LowY are the VAH's and VAL's lines.
 /// </summary>
-internal sealed record FixedRangeMark(float Left, float Right, IReadOnlyList<FixedRangeRow> Rows, float PocY, float HighY, float LowY, string Label, bool Hovered, int Edge, bool Placing, bool ExtendRight)
+internal sealed record FixedRangeMark(float Left, float Right, IReadOnlyList<FixedRangeRow> Rows, float PocY, float HighY, float LowY, string Label, bool Hovered, int Edge, bool Placing, bool ExtendRight, string HighLabel = "", string LowLabel = "")
 {
     public float Top => this.Rows.Count > 0 ? this.Rows[^1].Top : float.NegativeInfinity;
 
@@ -43,8 +43,9 @@ internal sealed record FixedRangeMark(float Left, float Right, IReadOnlyList<Fix
 /// TradingView's fixed range volume profile on a price chart of any time-based kind (your request, 2026-11-25;
 /// FixedProfile is how it's worked out, and the look is its help pages' screenshots'). The FRVP button in the top right
 /// corner starts one: click its first candle, then its last. The button again, or the right button, calls it off. Over a
-/// range, its edges drag to other candles, and it has an arrow for FRVP's Extend right and a cross to remove it. A range
-/// is on every chart of the stock (FixedRanges). Clicks meant for these are marked handled, so the chart does nothing
+/// range, its edges drag to other candles, and it has an arrow for FRVP's Extend right and a cross to remove it. Ending
+/// on the newest candle, placed or dragged there, turns Extend right on, so it keeps up with the candles. A range is on
+/// every chart of the stock (FixedRanges). Clicks meant for these are marked handled, so the chart does nothing
 /// else with them; no other click is touched.
 /// </summary>
 internal sealed class FixedRangeView(Indicator owner)
@@ -77,6 +78,9 @@ internal sealed class FixedRangeView(Indicator owner)
 
     private sealed record Place(long Id, RectangleF Box, RectangleF Cross, RectangleF Arrow);
 
+    /// <summary>A candle of the chart, and whether it's the newest, the one still trading.</summary>
+    private readonly record struct Candle(long StartMs, long EndMs, bool Newest);
+
     private readonly object gate = new();
     private readonly Dictionary<long, Kept> profiles = new();
     private readonly Dictionary<Period, RangeBars> sources = new();
@@ -89,8 +93,8 @@ internal sealed class FixedRangeView(Indicator owner)
     private Doing doing;
     private FixedRange dragged;
     private int draggedEdge;
-    private (long StartMs, long EndMs) first;
-    private (long StartMs, long EndMs)? under;
+    private Candle first;
+    private Candle? under;
     private long hoveredId;
     private int hoveredEdge;
     private bool swallow;
@@ -154,8 +158,8 @@ internal sealed class FixedRangeView(Indicator owner)
                 this.area = at;
                 this.button = new RectangleF(at.Right - ButtonSize.Width - 6, at.Top + ButtonTop, ButtonSize.Width, ButtonSize.Height);
                 now = this.doing;
-                if (now is Doing.Last or Doing.Dragging && this.under is var (startMs, endMs))
-                    placing = this.Between(startMs, endMs);
+                if (now is Doing.Last or Doing.Dragging && this.under is { } candle)
+                    placing = this.Between(candle);
             }
 
             var marks = new List<(FixedRange Range, FixedRangeMark Mark)>();
@@ -233,9 +237,12 @@ internal sealed class FixedRangeView(Indicator owner)
                 }
             }
 
-            void Level(float at, Color colour, float thick)
+            // The VAH and VAL dotted (your request, 2026-12-04), the POC solid over them.
+            void Level(float at, Color colour, float thick, bool dotted)
             {
                 using var pen = new Pen(colour, thick);
+                if (dotted)
+                    pen.DashPattern = [2, 2];
                 float y = MathF.Round(Near(at, area.Top, area.Bottom));
                 graphics.DrawLine(pen, left, y, right, y);
             }
@@ -243,11 +250,11 @@ internal sealed class FixedRangeView(Indicator owner)
             if (mark.Rows.Count > 0)
             {
                 if (look.ShowVah)
-                    Level(mark.HighY, look.Value, 1);
+                    Level(mark.HighY, look.Value, 1, true);
                 if (look.ShowVal)
-                    Level(mark.LowY, look.Value, 1);
+                    Level(mark.LowY, look.Value, 1, true);
                 if (look.ShowPoc)
-                    Level(mark.PocY, look.Poc, 2);
+                    Level(mark.PocY, look.Poc, 2, false);
             }
 
             if (!mark.Hovered && !mark.Placing)
@@ -271,7 +278,7 @@ internal sealed class FixedRangeView(Indicator owner)
             }
 
             if (mark.Rows.Count > 0)
-                DrawLabel(graphics, area, mark, look, right);
+                DrawLabels(graphics, area, mark, look, right);
             if (mark.Hovered && !mark.Placing)
                 DrawTools(graphics, area, mark);
         }
@@ -312,24 +319,36 @@ internal sealed class FixedRangeView(Indicator owner)
         }
     }
 
-    /// <summary>The POC's price, while the pointer is over the range.</summary>
-    private static void DrawLabel(Graphics graphics, Rectangle area, FixedRangeMark mark, FixedRangeLook look, float right)
+    /// <summary>
+    /// While the pointer is over the range, the POC's price, and the VAH's and VAL's when their lines are shown: beside
+    /// the box, each at its line, pushed down clear of the one over it when they're close.
+    /// </summary>
+    private static void DrawLabels(Graphics graphics, Rectangle area, FixedRangeMark mark, FixedRangeLook look, float right)
     {
-        float y = MathF.Round(mark.PocY);
-        if (y < area.Top || y > area.Bottom)
-            return;
+        var labels = new List<(float Y, string Text, Color Colour)> { (mark.PocY, mark.Label, look.Poc) };
+        if (look.ShowVah)
+            labels.Add((mark.HighY, mark.HighLabel, look.Value));
+        if (look.ShowVal)
+            labels.Add((mark.LowY, mark.LowLabel, look.Value));
 
         using var font = new Font("Segoe UI", 8.25f, FontStyle.Regular);
         using var centred = Centred();
-        var size = graphics.MeasureString(mark.Label, font, PointF.Empty, centred);
-        var box = new RectangleF(0, y - size.Height - 5, size.Width + 8, size.Height + 2);
-        box.X = Math.Clamp(right + 4, area.Left + 3, Math.Max(area.Left + 3, area.Right - box.Width - 3));
-        if (box.Top < area.Top)
-            box.Y = y + 4;
         using var back = new SolidBrush(Back);
-        using var text = new SolidBrush(look.Poc);
-        graphics.FillRectangle(back, box);
-        graphics.DrawString(mark.Label, font, text, box, centred);
+        float below = float.NegativeInfinity;
+        foreach (var (at, label, colour) in labels.OrderBy(l => l.Y))
+        {
+            float y = MathF.Round(at);
+            if (y < area.Top || y > area.Bottom || string.IsNullOrEmpty(label))
+                continue;
+
+            var size = graphics.MeasureString(label, font, PointF.Empty, centred);
+            var box = new RectangleF(0, Math.Max(y - ((size.Height + 2) / 2), below + 1), size.Width + 8, size.Height + 2);
+            box.X = Math.Clamp(right + 4, area.Left + 3, Math.Max(area.Left + 3, area.Right - box.Width - 3));
+            below = box.Bottom;
+            using var text = new SolidBrush(colour);
+            graphics.FillRectangle(back, box);
+            graphics.DrawString(label, font, text, box, centred);
+        }
     }
 
     private static void DrawTools(Graphics graphics, Rectangle area, FixedRangeMark mark)
@@ -422,9 +441,10 @@ internal sealed class FixedRangeView(Indicator owner)
                 (float)(profile.Up[i] / most), (float)(profile.Down[i] / most), i >= profile.ValueLow && i <= profile.ValueHigh);
         }
 
-        double poc = profile.Middle(profile.Poc);
-        return new FixedRangeMark(left, right, rows, (float)converter.GetChartY(poc), (float)converter.GetChartY(profile.Top(profile.ValueHigh)), (float)converter.GetChartY(profile.Bottom(profile.ValueLow)),
-            $"POC {symbol.FormatPrice(poc)}", hovered, edge, placing, range.ExtendRight);
+        // Each line at the middle of its row: the price itself when a row is one.
+        double poc = profile.Middle(profile.Poc), vah = profile.Middle(profile.ValueHigh), val = profile.Middle(profile.ValueLow);
+        return new FixedRangeMark(left, right, rows, (float)converter.GetChartY(poc), (float)converter.GetChartY(vah), (float)converter.GetChartY(val),
+            $"POC {symbol.FormatPrice(poc)}", hovered, edge, placing, range.ExtendRight, $"VAH {symbol.FormatPrice(vah)}", $"VAL {symbol.FormatPrice(val)}");
     }
 
     /// <summary>Worked out again only when the range has moved or its bars have changed, and then twice a second.</summary>
@@ -513,18 +533,25 @@ internal sealed class FixedRangeView(Indicator owner)
         }
     }
 
-    /// <summary>In the gate: the range as it'd be with the pointer's candle, whole candles at both ends.</summary>
-    private FixedRange Between(long startMs, long endMs)
+    /// <summary>
+    /// In the gate: the range as it'd be with the pointer's candle, whole candles at both ends. One that ends on the
+    /// newest candle is built on to it, so its end goes on with every new candle; dragged off it, it stays put.
+    /// </summary>
+    private FixedRange Between(Candle at)
     {
         // Dragging, the other edge stays and this one stops short of it.
+        var range = this.dragged;
+        if (this.doing == Doing.Dragging && this.draggedEdge > 0)
+            return at.EndMs > range.StartMs ? range with { EndMs = at.EndMs, ExtendRight = at.Newest } : range;
+
         if (this.doing == Doing.Dragging)
         {
-            return this.draggedEdge > 0
-                ? this.dragged with { EndMs = endMs > this.dragged.StartMs ? endMs : this.dragged.EndMs }
-                : this.dragged with { StartMs = startMs < this.dragged.EndMs ? startMs : this.dragged.StartMs };
+            // One built on to the newest candle ends there, wherever it was first put.
+            long endMs = range.ExtendRight ? Math.Max(range.EndMs, this.CandleAt(null)?.EndMs ?? range.EndMs) : range.EndMs;
+            return at.StartMs < endMs ? range with { StartMs = at.StartMs, EndMs = endMs } : range;
         }
 
-        return new FixedRange(0, Math.Min(this.first.StartMs, startMs), Math.Max(this.first.EndMs, endMs));
+        return new FixedRange(0, Math.Min(this.first.StartMs, at.StartMs), Math.Max(this.first.EndMs, at.EndMs), this.first.Newest || at.Newest);
     }
 
     private void Hook(IChart chart)
@@ -585,20 +612,20 @@ internal sealed class FixedRangeView(Indicator owner)
             }
             else if (placing)
             {
-                if (this.CandleAt(e.X) is not var (startMs, endMs))
+                if (this.CandleAt(e.X) is not { } candle)
                     return;
 
                 if (this.doing == Doing.First)
                 {
-                    this.first = (startMs, endMs);
+                    this.first = candle;
                     this.under = this.first;
                     this.doing = Doing.Last;
                 }
                 else
                 {
-                    var range = this.Between(startMs, endMs);
+                    var range = this.Between(candle);
                     string symbol = this.symbolName;
-                    act = () => FixedRanges.Shared.Add(symbol, range.StartMs, range.EndMs);
+                    act = () => FixedRanges.Shared.Add(symbol, range.StartMs, range.EndMs, range.ExtendRight);
                     this.doing = Doing.Nothing;
                     this.under = null;
                 }
@@ -614,9 +641,13 @@ internal sealed class FixedRangeView(Indicator owner)
                 }
                 else if (hovered != null && hovered.Arrow.Contains(at) && RangeOf(hovered.Id) is { } extended)
                 {
-                    act = () => FixedRanges.Shared.Replace(symbol, extended with { ExtendRight = !extended.ExtendRight });
+                    // Turned off, it stays as far as it's been built on to: the newest candle.
+                    var toggled = extended.ExtendRight
+                        ? extended with { ExtendRight = false, EndMs = Math.Max(extended.EndMs, this.CandleAt(null)?.EndMs ?? extended.EndMs) }
+                        : extended with { ExtendRight = true };
+                    act = () => FixedRanges.Shared.Replace(symbol, toggled);
                 }
-                else if (this.EdgeAt(at) is var (edgeId, edge) && RangeOf(edgeId) is { } moved && !(edge > 0 && moved.ExtendRight))
+                else if (this.EdgeAt(at) is var (edgeId, edge) && RangeOf(edgeId) is { } moved)
                 {
                     this.dragged = moved;
                     this.draggedEdge = edge;
@@ -690,9 +721,9 @@ internal sealed class FixedRangeView(Indicator owner)
         {
             if (this.doing == Doing.Dragging)
             {
-                if (this.under is var (startMs, endMs))
+                if (this.under is { } candle)
                 {
-                    var range = this.Between(startMs, endMs);
+                    var range = this.Between(candle);
                     string symbol = this.symbolName;
                     act = () => FixedRanges.Shared.Replace(symbol, range);
                 }
@@ -749,26 +780,29 @@ internal sealed class FixedRangeView(Indicator owner)
         return null;
     }
 
-    /// <summary>The candle at a place across the chart: the last one when it's past that.</summary>
-    private (long StartMs, long EndMs)? CandleAt(int x)
+    /// <summary>The candle at a place across the chart, the last one when it's past that; with none, the newest.</summary>
+    private Candle? CandleAt(int? x)
     {
         var converter = owner.CurrentChart?.MainWindow?.CoordinatesConverter;
         var history = owner.HistoricalData;
         if (converter == null || history == null || history.Count == 0 || history.Aggregation is not HistoryAggregationTime time)
             return null;
 
-        int last = history.Count - 1;
-        double Left(int i) => converter.GetChartX(history[i, SeekOriginHistory.Begin].TimeLeft);
-        int bar = Math.Clamp((int)converter.GetBarIndex(converter.GetTime(x)), 0, last);
-        while (bar < last && Left(bar + 1) <= x)
-            bar++;
-        while (bar > 0 && Left(bar) > x)
-            bar--;
+        int last = history.Count - 1, bar = last;
+        if (x is int at)
+        {
+            double Left(int i) => converter.GetChartX(history[i, SeekOriginHistory.Begin].TimeLeft);
+            bar = Math.Clamp((int)converter.GetBarIndex(converter.GetTime(at)), 0, last);
+            while (bar < last && Left(bar + 1) <= at)
+                bar++;
+            while (bar > 0 && Left(bar) > at)
+                bar--;
+        }
 
         long start = RangeBars.Ms(history[bar, SeekOriginHistory.Begin].TimeLeft), end = start + (long)time.Period.Duration.TotalMilliseconds;
         if (bar < last)
             end = Math.Min(end, RangeBars.Ms(history[bar + 1, SeekOriginHistory.Begin].TimeLeft));
-        return (start, end);
+        return new Candle(start, end, bar == last);
     }
 
     private void Quietly(string what, ChartMouseNativeEventArgs e, Action act)
@@ -811,7 +845,7 @@ internal sealed class FixedRangeView(Indicator owner)
             foreach (var (range, mark) in marks)
             {
                 if (this.profiles.TryGetValue(range.Id, out var kept) && kept.Profile is { } p)
-                    said.Add($"x {mark.Left:0}-{mark.Right:0}, {p.Bars} bars from {kept.From}, {p.Rows} rows of {p.TicksPerRow}, {mark.Label}, value area {p.Bottom(p.ValueLow):0.####}-{p.Top(p.ValueHigh):0.####}");
+                    said.Add($"x {mark.Left:0}-{mark.Right:0}{(range.ExtendRight ? " to the newest" : "")}, {p.Bars} bars from {kept.From}, {p.Rows} rows of {p.TicksPerRow}, {mark.Label}, value area {p.Middle(p.ValueLow):0.####}-{p.Middle(p.ValueHigh):0.####}");
             }
         }
 
