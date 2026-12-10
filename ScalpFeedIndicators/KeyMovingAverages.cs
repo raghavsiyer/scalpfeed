@@ -356,7 +356,9 @@ public sealed class KeyMovingAverages : Indicator
     public Color DepthLadderAbsorbed = Color.FromArgb(235, 235, 235);
 
     // The LULD bands from the depth book, as dashed lines with their prices at the right edge (your request, 2026-12-01).
-    [InputParameter("Depth ladder: LULD bands (lines and prices)", 150)]
+    // On by default (your choice, 2026-12-04: "Yes, default on"; off from 2026-12-02). A new name again, so a workspace
+    // that saved them off under "Depth ladder: LULD band lines and prices" doesn't keep them off.
+    [InputParameter("Depth ladder: LULD bands on the chart", 150)]
     public bool DepthLadderLuld = true;
 
     [InputParameter("Depth ladder LULD colour", 151)]
