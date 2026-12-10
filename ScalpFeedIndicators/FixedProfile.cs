@@ -10,28 +10,32 @@ public readonly record struct RangeBar(long TimeMs, double Open, double High, do
 /// - lower timeframe bars: 1-second ones for a seconds chart or a range of 5 minutes or less, else the first of 1, 5, 15,
 ///   30, 60 and 240 minutes and a day with fewer than 5,000 bars in the range (Timeframe);
 /// - a bar is up volume when it closes at or over its open, else down; on a range of a single chart bar only over it;
-/// - a bar's volume goes to the rows its high to low crosses, in proportion to how much of it each one covers;
-/// - 24 rows from the range's low, each a whole number of ticks, rounded whichever way brings the count nearer to 24, the
-///   last row cut short at the high;
+/// - a bar's volume goes evenly to the prices, a tick apart, from its low to its high, and so to the rows they're in;
+/// - 24 rows from the range's lowest price, each a whole number of prices, rounded whichever way brings the count nearer
+///   to 24, the last cut short at the highest;
 /// - the point of control is the row with the most volume; the value area grows from it by the larger of the next row
 ///   above and the next below, the nearer when equal and the upper when that's equal too, and stops before passing 70%.
-/// It doesn't say which row wins a tie for the most: here the one nearest the middle, then the upper. This depends on
-/// nothing in Quantower, so the harness can test it.
+/// It doesn't say which row wins a tie for the most: here the one nearest the middle, then the upper.
+/// A row stands for its prices, so it's drawn centred on them, half a tick past them each way, and its line is at their
+/// middle: with a price a row, the POC, VAH and VAL are on prices that traded. It was a row from one price to the next
+/// before, so every row and line sat half a tick over the prices it stood for, and the top row held the two highest
+/// (your report, 2026-12-04, that FRVP's alignment was off). A price between two ticks counts at the nearer, as the
+/// dynamic VPOC has it. This depends on nothing in Quantower, so the harness can test it.
 /// </summary>
 public sealed class FixedProfile
 {
     public const int MostBars = 5_000;
     private const int MostRows = 6_000;
 
-    private readonly double bottom;
-    private readonly double top;
-    private readonly double rowHeight;
+    private readonly long lowest;
+    private readonly long prices;
+    private readonly double tick;
 
-    private FixedProfile(double bottom, double top, double rowHeight, int ticksPerRow, double[] up, double[] down, int bars)
+    private FixedProfile(long lowest, long prices, double tick, int ticksPerRow, double[] up, double[] down, int bars)
     {
-        this.bottom = bottom;
-        this.top = top;
-        this.rowHeight = rowHeight;
+        this.lowest = lowest;
+        this.prices = prices;
+        this.tick = tick;
         this.TicksPerRow = ticksPerRow;
         this.Up = up;
         this.Down = down;
@@ -48,6 +52,7 @@ public sealed class FixedProfile
 
     public int Rows => this.Up.Length;
 
+    /// <summary>How many prices, a tick apart, each row holds; the last may hold fewer.</summary>
     public int TicksPerRow { get; }
 
     /// <summary>How many bars it's from.</summary>
@@ -63,23 +68,25 @@ public sealed class FixedProfile
 
     public double Total(int row) => this.Up[row] + this.Down[row];
 
-    public double Bottom(int row) => this.bottom + (row * this.rowHeight);
+    /// <summary>Where a row is drawn from: half a tick under its lowest price.</summary>
+    public double Bottom(int row) => (this.LowestOf(row) - 0.5) * this.tick;
 
-    public double Top(int row) => Math.Min(this.top, this.Bottom(row + 1));
+    /// <summary>Where a row is drawn to: half a tick over its highest price.</summary>
+    public double Top(int row) => (this.HighestOf(row) + 0.5) * this.tick;
 
-    /// <summary>Where a row's line goes.</summary>
-    public double Middle(int row) => (this.Bottom(row) + this.Top(row)) / 2;
+    /// <summary>Where a row's line goes: the middle of its prices, the price itself when it has one.</summary>
+    public double Middle(int row) => (this.LowestOf(row) + this.HighestOf(row)) / 2.0 * this.tick;
 
     /// <summary>
-    /// How many ticks make a row: the span's ticks over the rows asked for, rounded whichever way brings the number of
-    /// rows nearer to that, down when they're as near. 100 ticks are 4 a row for 25 rows and 3 for 30 (its 34 are nearer
+    /// How many prices make a row: the prices over the rows asked for, rounded whichever way brings the number of rows
+    /// nearer to that, down when they're as near. 100 prices are 4 a row for 25 rows and 3 for 30 (its 34 are nearer
     /// than 25).
     /// </summary>
-    public static int TicksEach(long ticks, int rows)
+    public static int TicksEach(long prices, int rows)
     {
         rows = Math.Max(1, rows);
-        long down = Math.Max(1, ticks / rows), up = ticks % rows == 0 ? down : (ticks / rows) + 1;
-        long Count(long each) => (ticks + each - 1) / each;
+        long down = Math.Max(1, prices / rows), up = prices % rows == 0 ? down : (prices / rows) + 1;
+        long Count(long each) => (prices + each - 1) / each;
         return (int)(Math.Abs(Count(down) - rows) <= Math.Abs(Count(up) - rows) ? down : up);
     }
 
@@ -104,13 +111,13 @@ public sealed class FixedProfile
     }
 
     /// <param name="tick">The price tick.</param>
-    /// <param name="size">How many rows, or with ticksEach how many ticks in each.</param>
+    /// <param name="size">How many rows, or with ticksEach how many prices in each.</param>
     /// <param name="valueAreaShare">How much of the volume the value area holds, 0.7 for 70%.</param>
     /// <param name="singleBar">The range is one bar of the chart.</param>
     /// <returns>Null when nothing traded.</returns>
     public static FixedProfile Of(IReadOnlyList<RangeBar> bars, double tick, int size, bool ticksEach, double valueAreaShare, bool singleBar)
     {
-        double low = double.MaxValue, high = double.MinValue;
+        long lowest = long.MaxValue, highest = long.MinValue;
         int used = 0;
         foreach (var bar in bars)
         {
@@ -118,22 +125,20 @@ public sealed class FixedProfile
                 continue;
 
             used++;
-            low = Math.Min(low, bar.Low);
-            high = Math.Max(high, bar.High);
+            lowest = Math.Min(lowest, Price(bar.Low));
+            highest = Math.Max(highest, Price(bar.High));
         }
 
         if (used == 0)
             return null;
 
-        long first = (long)Math.Floor((low / tick) + 1e-6), last = (long)Math.Ceiling((high / tick) - 1e-6);
-        long ticks = Math.Max(1, last - first);
+        long prices = highest - lowest + 1;
         size = Math.Max(1, size);
-        long perRow = ticksEach ? size : TicksEach(ticks, size);
-        long rows = (ticks + perRow - 1) / perRow;
+        long perRow = ticksEach ? size : TicksEach(prices, size);
+        long rows = (prices + perRow - 1) / perRow;
         if (rows > MostRows)
             return null;
 
-        double bottom = first * tick, top = (first + ticks) * tick, rowHeight = perRow * tick;
         var up = new double[rows];
         var down = new double[rows];
         foreach (var bar in bars)
@@ -142,30 +147,26 @@ public sealed class FixedProfile
                 continue;
 
             var into = (singleBar ? bar.Close > bar.Open : bar.Close >= bar.Open) ? up : down;
-            int from = Row(bar.Low), to = Row(bar.High);
-            double span = bar.High - bar.Low;
-            if (from == to || span <= 0)
-            {
-                into[from] += bar.Volume;
-                continue;
-            }
-
-            for (int row = from; row <= to; row++)
-            {
-                double covered = Math.Min(bar.High, bottom + ((row + 1) * rowHeight)) - Math.Max(bar.Low, bottom + (row * rowHeight));
-                if (covered > 0)
-                    into[row] += bar.Volume * covered / span;
-            }
+            long from = Price(bar.Low) - lowest, to = Price(bar.High) - lowest;
+            double each = bar.Volume / (to - from + 1);
+            for (long row = from / perRow; row <= to / perRow; row++)
+                into[row] += each * (Math.Min(to, ((row + 1) * perRow) - 1) - Math.Max(from, row * perRow) + 1);
         }
 
-        var profile = new FixedProfile(bottom, top, rowHeight, (int)perRow, up, down, used);
+        var profile = new FixedProfile(lowest, prices, tick, (int)perRow, up, down, used);
         profile.Mark(Math.Clamp(valueAreaShare, 0, 1));
         return profile;
 
-        int Row(double price) => Math.Clamp((int)Math.Floor(((price - bottom) / rowHeight) + 1e-9), 0, (int)rows - 1);
+        // In ticks: a price between two counts at the nearer.
+        long Price(double price) => (long)Math.Round(price / tick, MidpointRounding.AwayFromZero);
     }
 
     private static bool Counts(RangeBar bar) => bar.Volume > 0 && bar.Low > 0 && bar.High >= bar.Low;
+
+    /// <summary>A row's lowest and highest prices, in ticks.</summary>
+    private long LowestOf(int row) => this.lowest + ((long)row * this.TicksPerRow);
+
+    private long HighestOf(int row) => Math.Min(this.lowest + this.prices, this.lowest + ((row + 1L) * this.TicksPerRow)) - 1;
 
     private void Mark(double share)
     {

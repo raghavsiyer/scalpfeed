@@ -133,8 +133,10 @@ public sealed class KeyMovingAverages : Indicator
     })]
     public int MacdVCrossovers = MacdVOneMinute;
 
-    [InputParameter("Show dynamic VPOC (intraday charts)", 98)]
-    public bool ShowVpoc = true;
+    // Off by default (your request, 2026-12-02), its value area with it. A new name, so a workspace that saved it on
+    // doesn't keep it.
+    [InputParameter("Dynamic VPOC (intraday charts)", 98)]
+    public bool ShowVpoc = false;
 
     [InputParameter("VPOC starts over", 99, variants: new object[]
     {
@@ -195,17 +197,18 @@ public sealed class KeyMovingAverages : Indicator
     })]
     public int FixedRangePlacement = FixedRangeOnLeft;
 
+    // Up and down in the green and red everything uses (your choice, 2026-12-02; cyan and pink before), at the same strengths.
     [InputParameter("FRVP up volume", 116)]
-    public Color FixedRangeUp = Color.FromArgb(107, 0, 188, 212);
+    public Color FixedRangeUp = Color.FromArgb(107, 0, 189, 139);
 
     [InputParameter("FRVP down volume", 117)]
-    public Color FixedRangeDown = Color.FromArgb(107, 233, 30, 99);
+    public Color FixedRangeDown = Color.FromArgb(107, 220, 31, 78);
 
     [InputParameter("FRVP value area up", 118)]
-    public Color FixedRangeValueUp = Color.FromArgb(161, 0, 188, 212);
+    public Color FixedRangeValueUp = Color.FromArgb(161, 0, 189, 139);
 
     [InputParameter("FRVP value area down", 119)]
-    public Color FixedRangeValueDown = Color.FromArgb(161, 233, 30, 99);
+    public Color FixedRangeValueDown = Color.FromArgb(161, 220, 31, 78);
 
     [InputParameter("FRVP POC", 120)]
     public bool FixedRangeShowPoc = true;
@@ -213,22 +216,35 @@ public sealed class KeyMovingAverages : Indicator
     [InputParameter("FRVP POC colour", 121)]
     public Color FixedRangePoc = Color.FromArgb(242, 242, 242);
 
-    [InputParameter("FRVP VAH", 122)]
-    public bool FixedRangeShowVah = false;
+    // Dotted and on (your request, 2026-12-04), in the light grey of the theme's text. New names, not "FRVP VAH", "FRVP
+    // VAL" and "FRVP VAH and VAL colour": workspaces saved those off, and keeping the names would keep them off.
+    [InputParameter("FRVP VAH line (dotted)", 122)]
+    public bool FixedRangeShowVah = true;
 
-    [InputParameter("FRVP VAL", 123)]
-    public bool FixedRangeShowVal = false;
+    [InputParameter("FRVP VAL line (dotted)", 123)]
+    public bool FixedRangeShowVal = true;
 
-    [InputParameter("FRVP VAH and VAL colour", 124)]
-    public Color FixedRangeValueLines = Color.FromArgb(128, 128, 128);
+    [InputParameter("FRVP VAH and VAL line colour", 124)]
+    public Color FixedRangeValueLines = Color.FromArgb(180, 180, 180);
 
     [InputParameter("FRVP histogram box", 125)]
-    public Color FixedRangeBox = Color.FromArgb(10, 0, 188, 212);
+    public Color FixedRangeBox = Color.FromArgb(10, 0, 189, 139);
 
     // The depth ladder (DepthLadderView, your request, 2026-11-30): the Market Depth panel's book on the chart, bids and
     // asks coloured on one scale. Only while that stock's Market Depth is open: it never asks for depth itself.
     [InputParameter("Depth ladder (while this stock's Market Depth is open)", 130)]
     public bool ShowDepthLadder = true;
+
+    // On 10-second and 1-minute charts only by default (your request, 2026-12-02), with its readouts and LULD bands.
+    [InputParameter("Depth ladder shows on", 129, variants: new object[]
+    {
+        "10-second and 1-minute charts", DepthLadderOnFastCharts,
+        "Every chart", DepthLadderOnEveryChart,
+    })]
+    public int DepthLadderCharts = DepthLadderOnFastCharts;
+
+    private const int DepthLadderOnFastCharts = 0;
+    private const int DepthLadderOnEveryChart = 1;
 
     // The stock's usual book by default (your choice, 2026-12-01: "there doesn't need to be a full, just a baseline"):
     // a level the size of the book's median now at a set length (your choice the same day, over the usual average of the
@@ -307,11 +323,12 @@ public sealed class KeyMovingAverages : Indicator
     [InputParameter("Depth ladder width (pixels at full colour)", 136, 20, 600, 5, 0)]
     public int DepthLadderWidth = 180;
 
+    // Webull's green and red, as the Quantower theme uses (your choice, 2026-12-02).
     [InputParameter("Depth ladder bid colour", 137)]
-    public Color DepthLadderBid = Color.FromArgb(38, 166, 154);
+    public Color DepthLadderBid = Color.FromArgb(0, 189, 139);
 
     [InputParameter("Depth ladder ask colour", 138)]
-    public Color DepthLadderAsk = Color.FromArgb(239, 83, 80);
+    public Color DepthLadderAsk = Color.FromArgb(220, 31, 78);
 
     [InputParameter("Depth ladder sizes (in hundreds, as Market Depth shows them)", 139)]
     public bool DepthLadderSizes = true;
@@ -339,7 +356,9 @@ public sealed class KeyMovingAverages : Indicator
     public Color DepthLadderAbsorbed = Color.FromArgb(235, 235, 235);
 
     // The LULD bands from the depth book, as dashed lines with their prices at the right edge (your request, 2026-12-01).
-    [InputParameter("Depth ladder: LULD bands (lines and prices)", 150)]
+    // On by default (your choice, 2026-12-04: "Yes, default on"; off from 2026-12-02). A new name again, so a workspace
+    // that saved them off under "Depth ladder: LULD band lines and prices" doesn't keep them off.
+    [InputParameter("Depth ladder: LULD bands on the chart", 150)]
     public bool DepthLadderLuld = true;
 
     [InputParameter("Depth ladder LULD colour", 151)]
@@ -373,11 +392,15 @@ public sealed class KeyMovingAverages : Indicator
     [InputParameter("Tape: prints as dots at their price", 163)]
     public bool ShowTapeDots = true;
 
-    [InputParameter("Tape dots fade over (seconds)", 164, 1, 60, 0.5, 1)]
-    public double TapeFadeSeconds = 5;
+    // 2 seconds (your request, 2026-12-02: "make the dots go away faster", from 5). A new name, so a workspace that saved
+    // the 5 doesn't keep it.
+    [InputParameter("Tape dots fade out over (seconds)", 164, 1, 60, 0.5, 1)]
+    public double TapeFadeSeconds = 2;
 
-    [InputParameter("Tape dots trail width (pixels)", 165, 0, 600, 5, 0)]
-    public int TapeTrailWidth = 80;
+    // 30 pixels (your request, 2026-12-02: "dont want the dots to go so far out", from 80). A new name, so a workspace
+    // that saved the 80 doesn't keep it.
+    [InputParameter("Tape dots drift left up to (pixels)", 165, 0, 600, 5, 0)]
+    public int TapeTrailWidth = 30;
 
     // The very right edge, over the depth ladder (your choice, 2026-12-01, back from 5% in). A new name, so a workspace
     // that saved the 5% doesn't keep it.
@@ -418,11 +441,16 @@ public sealed class KeyMovingAverages : Indicator
     [InputParameter("Tape big print: the stock's top (% of its prints)", 172, 0.1, 50, 0.1, 1)]
     public double TapeBigTopPercent = 1;
 
+    // No odd lots on the chart's tape list or dots (your request, 2026-12-02); 0 shows every print again.
+    [InputParameter("Tape hides prints under (shares, 0 = show all)", 173, 0, 100000, 1, 0)]
+    public int TapeMinShares = 100;
+
+    // Webull's green and red, as the Quantower theme uses (your choice, 2026-12-02).
     [InputParameter("Tape buy colour (at or above the ask)", 167)]
-    public Color TapeBuy = Color.FromArgb(46, 204, 113);
+    public Color TapeBuy = Color.FromArgb(0, 189, 139);
 
     [InputParameter("Tape sell colour (at or below the bid)", 168)]
-    public Color TapeSell = Color.FromArgb(231, 76, 60);
+    public Color TapeSell = Color.FromArgb(220, 31, 78);
 
     [InputParameter("Tape colour between the bid and ask", 169)]
     public Color TapeBetween = Color.FromArgb(150, 150, 150);
@@ -455,6 +483,7 @@ public sealed class KeyMovingAverages : Indicator
     private TapeView tapeView;
     private ZoomGuard zoomGuard;
     private bool showTape;
+    private bool showDepthLadder;
     private Indicator macdVBuiltIn;
     private bool showMacdV;
 
@@ -480,7 +509,7 @@ public sealed class KeyMovingAverages : Indicator
         this.AddLineSeries("EMA 20", Color.DeepSkyBlue, 1, LineStyle.Solid);
         this.AddLineSeries("EMA 200", Color.MediumPurple, 2, LineStyle.Solid);
         this.AddLineSeries("MA 50", Color.Orange, 1, LineStyle.Solid);
-        this.AddLineSeries("MA 200", Color.Red, 2, LineStyle.Solid);
+        this.AddLineSeries("MA 200", Color.FromArgb(220, 31, 78), 2, LineStyle.Solid);
         this.AddLineSeries("VWAP", Color.Magenta, 2, LineStyle.Solid);
 
         this.SeparateWindow = false;
@@ -562,7 +591,7 @@ public sealed class KeyMovingAverages : Indicator
 
         if (this.ShowRollingCandle)
         {
-            this.rollingCandle ??= new RollingCandleView(this, () => this.Count > 0 ? this.Time() : null);
+            this.rollingCandle ??= new RollingCandleView(this, () => this.Count > 0 ? this.Time() : null, () => ChartScale.Converter(this));
             this.rollingCandle.Start(this.Symbol, this.RollingCandleSeconds, this.RollingCandleTypicalMinutes,
                 this.RollingCandleFullMultiple, this.RollingCandleGlowMultiple, this.RollingCandleMinShares, this.RollingCandleWidth,
                 this.RollingCandleShade, this.RollingCandleBursts, this.RollingCandleBurstGapMs, this.RollingCandleBurstMultiple, this.RollingCandleBurstMinShares);
@@ -616,7 +645,10 @@ public sealed class KeyMovingAverages : Indicator
                 this.FixedRangeBox));
         }
 
-        if (this.ShowDepthLadder)
+        var chartPeriod = (this.HistoricalData?.Aggregation as HistoryAggregationTime)?.Period;
+        bool fastChart = chartPeriod is { } p && ((p.BasePeriod == BasePeriod.Second && p.PeriodMultiplier == 10) || p == Period.MIN1);
+        this.showDepthLadder = this.ShowDepthLadder && (this.DepthLadderCharts == DepthLadderOnEveryChart || fastChart);
+        if (this.showDepthLadder)
         {
             this.depthLadder ??= new DepthLadderView(this);
             this.depthLadder.Start(this.Symbol, new DepthLadderLook(
@@ -662,14 +694,15 @@ public sealed class KeyMovingAverages : Indicator
                 this.ShowTapeDots,
                 (long)(Math.Max(1, this.TapeFadeSeconds) * 1000),
                 Math.Max(0, this.TapeTrailWidth),
-                this.ShowDepthLadder ? Math.Max(20, this.DepthLadderWidth) : 0,
+                this.showDepthLadder ? Math.Max(20, this.DepthLadderWidth) : 0,
                 Math.Clamp(this.TapeDotsGapPercent, 0, 90),
                 this.TapeBigBy,
                 Math.Clamp(this.TapeBigTopPercent, 0.1, 50) / 100,
                 Math.Max(0.01, this.TapeBigShare),
                 this.TapeBuy,
                 this.TapeSell,
-                this.TapeBetween));
+                this.TapeBetween,
+                Math.Max(0, this.TapeMinShares)));
             shown.Add("tape");
         }
 
@@ -691,10 +724,10 @@ public sealed class KeyMovingAverages : Indicator
         if (this.ShowVpoc)
             this.vpoc?.Paint(args);
         if (this.showMacdV)
-            this.macdV.Paint(args, this.CurrentChart, this.HistoricalData, this.Symbol?.Name);
+            this.macdV.Paint(args, this.CurrentChart, this.HistoricalData, this.Symbol?.Name, ChartScale.Converter(this));
         if (this.ShowRollingCandle)
             this.rollingCandle?.Paint(args);
-        if (this.ShowDepthLadder)
+        if (this.showDepthLadder)
             this.depthLadder?.Paint(args);
         if (this.showTape)
             this.tapeView?.Paint(args);

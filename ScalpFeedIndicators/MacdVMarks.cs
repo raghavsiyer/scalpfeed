@@ -15,8 +15,9 @@ internal sealed class MacdVMarks
 {
     public const string BuiltInName = "MACD-V (Volatility Normalisation)";
 
-    private static readonly Color Up = Color.FromArgb(0, 230, 118);
-    private static readonly Color Down = Color.FromArgb(255, 82, 82);
+    // The green and red everything uses (your choice, 2026-12-02).
+    private static readonly Color Up = Color.FromArgb(0, 189, 139);
+    private static readonly Color Down = Color.FromArgb(220, 31, 78);
 
     private readonly MacdV own = new();
     private readonly Crossovers crossovers = new();
@@ -68,16 +69,16 @@ internal sealed class MacdVMarks
             this.crossovers.Set(bar, gap);
     }
 
-    public void Paint(PaintChartEventArgs args, IChart chart, HistoricalData history, string symbol)
+    /// <param name="converter">The chart's converter in dollars (ChartScale), null when the chart's scale can't be worked out.</param>
+    public void Paint(PaintChartEventArgs args, IChart chart, HistoricalData history, string symbol, IChartWindowCoordinatesConverter converter)
     {
         try
         {
             var window = chart?.MainWindow;
             var graphics = args?.Graphics;
-            if (window == null || graphics == null || history == null)
+            if (window == null || graphics == null || history == null || converter == null)
                 return;
 
-            var converter = window.CoordinatesConverter;
             Rectangle area = window.ClientRectangle;
             int count = history.Count;
             int from = Math.Max(1, (int)converter.GetBarIndex(converter.GetTime(area.Left)) - 1);

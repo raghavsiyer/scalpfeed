@@ -284,7 +284,10 @@ internal sealed class DepthLadderView(Indicator owner)
             // Bars at least 5 pixels thick (your request, 2026-12-01): when a price step is fewer pixels than that, as on a
             // higher-priced stock's chart, neighbouring prices are added up into one bar, in round numbers of steps
             // counted out from the best bid and ask (DepthLadder.TicksPerBar, GroupBy). The median is the bars'.
-            var converter = window.CoordinatesConverter;
+            // In dollars on a log scale too (ChartScale, 2026-12-02); none where the chart's scale can't be worked out.
+            var converter = ChartScale.Converter(owner);
+            if (converter == null)
+                return;
             Rectangle area = window.ClientRectangle;
             double middle = DepthLadder.TierPrice(bids, asks);
             float stepPixels = (float)Math.Abs(converter.GetChartY(middle) - converter.GetChartY(middle + DepthLadder.Step(middle)));
@@ -318,7 +321,7 @@ internal sealed class DepthLadderView(Indicator owner)
                 };
             if (double.IsNaN(fullAt))
             {
-                this.DrawLuld(graphics, window.CoordinatesConverter, window.ClientRectangle, luld, stock, settings);
+                this.DrawLuld(graphics, converter, window.ClientRectangle, luld, stock, settings);
                 return;
             }
 
@@ -468,8 +471,10 @@ internal sealed class DepthLadderView(Indicator owner)
             // With no top on the usual-book scale, a bar can run across the whole chart, but no further.
             double settled = bars[i].Levels.Sum(level => marks.Settled(asks, level));
             double strength = shadeOf(settled);
-            float width = Math.Clamp(lengthOf(settled), 3, area.Width);
-            float shownWidth = Math.Clamp(lengthOf(rows[i].Shares), 3, area.Width);
+            // At least 3 pixels even when the chart's area has no width, as for a moment while it's resized (SPWR, 2026-12-04:
+            // a width of -116 made the clamp throw, and the ladder and LULD bands went missing for that paint).
+            float width = Math.Clamp(lengthOf(settled), 3, Math.Max(3, area.Width));
+            float shownWidth = Math.Clamp(lengthOf(rows[i].Shares), 3, Math.Max(3, area.Width));
             float top = y - (height / 2);
             if (shownWidth > width + 1)
                 graphics.DrawRectangle(outline, right - shownWidth, top, shownWidth - 1, Math.Max(1, height - 1));
@@ -515,7 +520,7 @@ internal sealed class DepthLadderView(Indicator owner)
             if (y < area.Top - MaxRowHeight || y > area.Bottom + MaxRowHeight)
                 continue;
 
-            float width = Math.Clamp(lengthOf(pull.Shares), 3, area.Width);
+            float width = Math.Clamp(lengthOf(pull.Shares), 3, Math.Max(3, area.Width));
             using var pen = new Pen(Color.FromArgb(alpha, settings.Pulled), 1.5f) { DashStyle = DashStyle.Dash };
             graphics.DrawRectangle(pen, right - width, y - (height / 2), width - 1, Math.Max(1, height - 1));
             if (!settings.Sizes)

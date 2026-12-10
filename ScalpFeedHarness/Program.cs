@@ -266,6 +266,9 @@ switch (args[0])
     case "zoomlimit":
         RunZoomLimit();
         break;
+    case "logscale":
+        RunLogScale();
+        break;
     case "vpoc":
         await RunVpoc();
         break;
@@ -1601,19 +1604,24 @@ void RunFixedProfile()
     Check(FixedProfile.TicksEach(100, 25) == 4 && FixedProfile.TicksEach(100, 30) == 3, "100 ticks are 4 a row for 25 rows and 3 for 30");
     Check(FixedProfile.TicksEach(20, 24) == 1 && FixedProfile.TicksEach(48, 24) == 2 && FixedProfile.TicksEach(1, 24) == 1, "never less than a tick a row");
     var thirty = FixedProfile.Of([new(t0, 10, 11, 10, 11, 1000)], 0.01, 30, false, 0.7, false);
-    Check(thirty.Rows == 34 && thirty.TicksPerRow == 3 && Math.Abs(thirty.Top(33) - thirty.Bottom(33) - 0.01) < 1e-9 && Math.Abs(thirty.Top(32) - thirty.Bottom(32) - 0.03) < 1e-9,
-        "10 to 11 in 30 rows is 34: 33 of 3 ticks and the last of 1");
+    Check(thirty.Rows == 34 && thirty.TicksPerRow == 3 && Math.Abs(thirty.Top(33) - thirty.Bottom(33) - 0.02) < 1e-9 && Math.Abs(thirty.Top(32) - thirty.Bottom(32) - 0.03) < 1e-9,
+        "10 to 11, 101 prices, in 30 rows is 34: 33 of 3 prices and the last of 2");
     var each = FixedProfile.Of([new(t0, 200, 300, 200, 300, 1000)], 0.01, 25, true, 0.7, false);
-    Check(each.Rows == 400 && each.TicksPerRow == 25, "200 to 300 at 25 ticks per row is 400 rows");
+    Check(each.Rows == 401 && each.TicksPerRow == 25, "200 to 300 at 25 prices a row is 401 rows, the last for 300 alone");
 
-    // A bar over several rows: each takes the part of its volume that it covers of its price range.
-    var one = FixedProfile.Of([new(t0, 10.00, 10.10, 10.00, 10.05, 1000), new(t0, 10.02, 10.04, 10.02, 10.02, 300), new(t0, 10.03, 10.03, 10.03, 10.02, 50)], 0.01, 5, false, 0.7, false);
-    Check(one.Rows == 5 && one.TicksPerRow == 2 && Enumerable.Range(0, 5).All(i => Math.Abs(one.Up[i] - (i == 1 ? 500 : 200)) < 1e-6) && Math.Abs(one.Down[1] - 50) < 1e-6,
-        "a bar's volume is spread over its rows by price; one at a single price goes to its row");
-    var partly = FixedProfile.Of([new(t0, 10, 10.10, 10, 10.10, 1), new(t0, 10.01, 10.05, 10.01, 10.02, 400)], 0.01, 5, false, 0.7, false);
-    Check(Math.Abs(partly.Up[0] - 100.2) < 1e-6 && Math.Abs(partly.Up[1] - 200.2) < 1e-6 && Math.Abs(partly.Up[2] - 100.2) < 1e-6, "a row a bar reaches halfway into takes half as much of it");
-    var edge = FixedProfile.Of([new(t0, 10, 10.10, 10, 10.10, 1), new(t0, 10.04, 10.04, 10.04, 10.04, 70), new(t0, 10.10, 10.10, 10.10, 10.10, 9)], 0.01, 5, false, 0.7, false);
-    Check(Math.Abs(edge.Up[2] - 70.2) < 1e-6 && Math.Abs(edge.Up[4] - 9.2) < 1e-6, "a price on the line between two rows is the upper's, and the high the top one's");
+    // A bar over several rows: its volume goes evenly to its prices, and so to their rows.
+    var one = FixedProfile.Of([new(t0, 10.00, 10.09, 10.00, 10.05, 1000), new(t0, 10.02, 10.04, 10.02, 10.02, 300), new(t0, 10.03, 10.03, 10.03, 10.02, 50)], 0.01, 5, false, 0.7, false);
+    Check(one.Rows == 5 && one.TicksPerRow == 2 && one.Up.Select(v => Math.Round(v)).SequenceEqual([200.0, 400, 300, 200, 200]) && Math.Abs(one.Down[1] - 50) < 1e-6,
+        "a bar's volume goes evenly to its prices, and so to their rows; one at a single price goes to its row");
+    var partly = FixedProfile.Of([new(t0, 10, 10.09, 10, 10.09, 1), new(t0, 10.01, 10.05, 10.01, 10.02, 500)], 0.01, 5, false, 0.7, false);
+    Check(Math.Abs(partly.Up[0] - 100.2) < 1e-6 && Math.Abs(partly.Up[1] - 200.2) < 1e-6 && Math.Abs(partly.Up[2] - 200.2) < 1e-6, "a row with some of a bar's prices takes their share of it");
+    var edge = FixedProfile.Of([new(t0, 10, 10.10, 10, 10.10, 1.1), new(t0, 10.04, 10.04, 10.04, 10.04, 70), new(t0, 10.10, 10.10, 10.10, 10.10, 9)], 0.01, 5, false, 0.7, false);
+    Check(edge.Rows == 6 && Math.Abs(edge.Up[2] - 70.2) < 1e-6 && Math.Abs(edge.Up[4] - 0.2) < 1e-6 && Math.Abs(edge.Up[5] - 9.1) < 1e-6,
+        "a price is its own row's, and the high isn't put in with the price under it");
+    Check(Math.Abs(edge.Bottom(0) - 9.995) < 1e-9 && Math.Abs(edge.Top(5) - 10.105) < 1e-9 && Math.Abs(edge.Middle(5) - 10.10) < 1e-9 && Math.Abs(edge.Middle(2) - 10.045) < 1e-9,
+        "rows are drawn centred on their prices, half a tick past the lowest and the highest");
+    var between = FixedProfile.Of([new(t0, 5.004, 5.0049, 5.004, 5.0049, 10), new(t0, 5.0051, 5.0051, 5.0051, 5.0051, 5)], 0.01, 1, true, 0.7, false);
+    Check(between.Rows == 2 && between.Up[0] == 10 && between.Up[1] == 5 && Math.Abs(between.Middle(0) - 5.00) < 1e-9, "a price between two ticks counts at the nearer");
 
     // Up and down.
     var ways = FixedProfile.Of([new(t0, 5, 5.01, 5, 5.01, 10), new(t0, 5.01, 5.01, 5, 5, 20), new(t0, 5, 5.01, 5, 5, 40)], 0.01, 24, false, 0.7, false);
@@ -1631,12 +1639,14 @@ void RunFixedProfile()
     Check((level2.ValueLow, level2.ValueHigh) == (1, 4), "each row once it's taken makes way for the next on its side");
     Check(Rows(95, 5) is { Poc: 0, ValueHigh: 0, ValueLow: 0 }, "a row with more than 70% is the value area by itself");
     Check(Rows(5, 9, 5, 9).Poc == 1 && Rows(9, 1, 9).Poc == 2, "a tie for the most: the nearest the middle, then the upper");
-    Check(Math.Abs(hand.Middle(3) - 10.035) < 1e-9, "its line is at the middle of its row");
+    Check(Math.Abs(hand.Middle(3) - 10.03) < 1e-9 && Math.Abs(hand.Middle(hand.ValueHigh) - 10.03) < 1e-9 && Math.Abs(hand.Middle(hand.ValueLow) - 10.02) < 1e-9,
+        "with a price a row, the POC, VAH and VAL lines are on the prices themselves");
 
     Check(FixedProfile.Of([], 0.01, 24, false, 0.7, false) == null && FixedProfile.Of([new(t0, 5, 5, 5, 5, 0), new(t0, 0, 0, 0, 0, 9)], 0.01, 24, false, 0.7, false) == null, "nothing traded is no profile");
     Check(FixedProfile.Of([new(t0, 1, 1000, 1, 5, 10)], 0.0001, 1, true, 0.7, false) == null, "more than 6,000 rows is none");
 
-    // Against the long way, on made-up bars: every bar cut into slivers of price.
+    // Against the long way, on made-up bars: every bar's volume handed out a cent at a time, each cent to the row whose
+    // drawn top and bottom it's between.
     var rng = new Random(4);
     var bars = new List<RangeBar>();
     double price = 4;
@@ -1651,11 +1661,9 @@ void RunFixedProfile()
     var longWay = new double[profile.Rows];
     foreach (var bar in bars)
     {
-        for (int k = 0; k < 4000; k++)
-        {
-            double at = bar.Low + ((bar.High - bar.Low) * (k + 0.5) / 4000);
-            longWay[Math.Clamp((int)((at - profile.Bottom(0)) / (profile.TicksPerRow * 0.01)), 0, profile.Rows - 1)] += bar.Volume / 4000;
-        }
+        long low = (long)Math.Round(bar.Low * 100, MidpointRounding.AwayFromZero), high = (long)Math.Round(bar.High * 100, MidpointRounding.AwayFromZero);
+        for (long cent = low; cent <= high; cent++)
+            longWay[Enumerable.Range(0, profile.Rows).Single(r => profile.Bottom(r) < cent / 100.0 && cent / 100.0 < profile.Top(r))] += bar.Volume / (high - low + 1);
     }
 
     double total = bars.Sum(b => b.Volume);
@@ -1687,6 +1695,8 @@ void RunFixedProfile()
         Check(ranges.Of("AAA") is [{ } moved] && moved == new FixedRange(a.Id, t0 + 2000, t0 + 9000, true) && changed.SequenceEqual(["AAA", "AAA", "BBB", "AAA", "AAA"]), "they move, extend and go, and every chart of the stock hears of it");
         var again = new FixedRanges(path, t0);
         Check(again.Of("AAA").SequenceEqual(ranges.Of("AAA")) && again.Of("BBB").Length == 1 && again.Add("AAA", 1, 2).Id > b.Id, "they're there after a restart, and a new one is its own");
+        again.Add("CCC", t0, t0 + 1000, extendRight: true);
+        Check(new FixedRanges(path, t0).Of("CCC") is [{ ExtendRight: true, StartMs: var s, EndMs: var e }] && s == t0 && e == t0 + 1000, "one placed to the newest candle is built on after a restart too");
         Check(new FixedRanges(path, t0 + Days(31)).Of("AAA").Length == 0, "until they're over 30 days old");
         foreach (string damaged in new[] { "{ not json", "null", "{\"AAA\":null}", "" })
         {
@@ -1781,6 +1791,28 @@ void RunMacdV()
 
     m.Update(Min(5), 4, 4, 4);
     Check(m.Line == 0 && m.Signal == 0, "an earlier bar, as when the chart reloads, starts it over");
+}
+
+// Quantower's log price scale (LogScale, 2026-12-02): a price turned into the scale's own number from the chart's start
+// price and back, for everything drawn at a price. The numbers are TWG's charts and Quantower's own tags that day.
+void RunLogScale()
+{
+    bool Near(double a, double b) => Math.Abs(a - b) < 0.005;
+    Check(Near(LogScale.ToChart(2.2753, 40.17, 2), -4.14) && Near(LogScale.ToChart(1.8976, 40.17, 2), -4.40) && Near(LogScale.ToChart(3.161, 40.17, 2), -3.67),
+        "from the first bar's close (40.17, the 15m chart): -4.14, -4.40 and -3.67, as Quantower's tags read");
+    Check(Near(LogScale.ToChart(4.13, 3.80, 2), 0.12) && Near(LogScale.ToChart(4.07, 3.80, 2), 0.10) && Near(LogScale.ToChart(3.62, 3.80, 2), -0.07) && LogScale.ToChart(3.80, 3.80, 2) == 0,
+        "from the day's open (3.80, the 10s chart): 0.12, 0.10 and -0.07 for lines at about 4.13, 4.07 and 3.62, as its tags read, and the open itself at 0");
+    Check(Near(LogScale.ToChart(8, 1, 2), 3) && Near(LogScale.ToChart(1000, 1, 10), 3), "in the scale's own log base");
+    Check(new[] { 0.0123, 0.5, 3.80, 4.4321, 270, 17280.9 }.All(p => Math.Abs(LogScale.FromChart(LogScale.ToChart(p, 3.80, 2), 3.80, 2) - p) < p * 1e-12)
+          && Near(LogScale.FromChart(0.6237, 3.80, 2), 3.80 * Math.Pow(2, 0.6237)),
+        "back from the scale's number to the price, as a mouse position on the chart is read");
+    Check(double.IsNaN(LogScale.ToChart(0, 3.8, 2)) && double.IsNaN(LogScale.ToChart(4, double.NaN, 2)) && double.IsNaN(LogScale.ToChart(4, 3.8, 1))
+          && double.IsNaN(LogScale.FromChart(double.NaN, 3.8, 2)) && double.IsNaN(LogScale.FromChart(0.1, 0, 2)),
+        "no number for no price, no start price or a log base of 1, either way");
+    Check(LogScale.Start(LogScale.FromDayStart, 3.80, 40.17) == 3.80 && LogScale.Start(LogScale.FromDataStart, 3.80, 40.17) == 40.17,
+        "begin of the day is the day's open; begin of the data, the first bar's close");
+    Check(double.IsNaN(LogScale.Start(0, 3.80, 40.17)) && double.IsNaN(LogScale.Start(LogScale.FromDayStart, double.NaN, 40.17)) && double.IsNaN(LogScale.Start(LogScale.FromDayStart, 0, 40.17)),
+        "no start price for another setting, or before the day has an open: nothing drawn at a wrong height");
 }
 
 // The float from stockanalysis.com through Firecrawl, against canned answers: nothing is sent anywhere.
@@ -2649,6 +2681,9 @@ void RunTape()
     Check(Tape.TrailX(500, 80, 0, 5_000) == 500 && Tape.TrailX(500, 80, 2_500, 5_000) == 460 && Tape.TrailX(500, 80, 5_000, 5_000) == 420,
         "a dot drifts left across its trail as it fades");
     Check(Tape.IsBig(1_000, 1_000) && !Tape.IsBig(999, 1_000) && !Tape.IsBig(5_000, double.NaN), "big at the threshold or more; nothing is big without one");
+    Check(!Tape.Shows(99, 100) && !Tape.Shows(1, 100) && Tape.Shows(100, 100) && Tape.Shows(150, 100) && Tape.Shows(5_000, 100),
+        "the chart's tape leaves out prints under 100 shares (your request, 2026-12-02) and keeps 100 and up, mixed lots too");
+    Check(Tape.Shows(1, 0) && Tape.Shows(99, 0) && Tape.Shows(1, double.NaN), "set to 0 it shows every print");
 
     // The stock's baseline (PrintBaseline): its round-lot prints of the last 30 minutes, and the size at the top share.
     var baseline = new PrintBaseline();

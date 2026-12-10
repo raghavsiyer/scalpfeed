@@ -200,4 +200,10 @@ internal sealed class Tape
 
     /// <summary>Whether a print counts as big: bigShares or more, when there's a size to go by.</summary>
     public static bool IsBig(double shares, double bigShares) => bigShares > 0 && shares >= bigShares;
+
+    /// <summary>
+    /// Whether a print goes on the chart's tape list and dots: minShares or more (your request, 2026-12-02: none under 100,
+    /// the odd lots); 0 shows every print. It still counts toward the minute's volume either way.
+    /// </summary>
+    public static bool Shows(double shares, double minShares) => !(minShares > 0) || shares >= minShares;
 }

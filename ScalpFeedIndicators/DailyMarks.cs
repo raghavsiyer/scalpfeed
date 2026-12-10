@@ -19,9 +19,9 @@ internal sealed class DailyMarks
 {
     private static readonly Color SplitRing = Color.FromArgb(255, 152, 0);
     private static readonly Color SplitInside = Color.FromArgb(43, 30, 10);
-    private static readonly Color OfferingRing = Color.FromArgb(255, 96, 128);
+    private static readonly Color OfferingRing = Color.FromArgb(220, 31, 78); // the red everything uses (2026-12-02)
     private static readonly Color OfferingInside = Color.FromArgb(48, 16, 24);
-    private static readonly Color Back = Color.FromArgb(240, 14, 14, 18);
+    private static readonly Color Back = Color.FromArgb(240, 23, 23, 23); // #171717, as the chart's plates (2026-12-02)
     private static readonly WatchedFile<ReverseSplits> Splits = new(ReverseSplits.CachePath, ReverseSplits.Read);
     private static readonly WatchedFile<Offerings> Filings = new(Offerings.CachePath, Offerings.Read);
 
