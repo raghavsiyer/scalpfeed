@@ -16,8 +16,9 @@ namespace ScalpFeedIndicators;
 /// <param name="BigBy">What a big print is measured against: TapeBig.</param>
 /// <param name="TopShare">With TapeBig.Stock, a big print is the stock's top this share of its prints (0.01 the top 1%).</param>
 /// <param name="BigShare">With TapeBig.MinuteVolume, or until the stock has prints enough, a big print is this part of the last minute's traded shares or more.</param>
+/// <param name="MinShares">The list and dots leave out prints under this many shares (Tape.Shows); 0 shows them all.</param>
 internal sealed record TapeLook(bool List, int Rows, int Corner, bool Dots, long FadeMs, int TrailWidth, int RightGap, double DotsGapPercent,
-    int BigBy, double TopShare, double BigShare, Color Buy, Color Sell, Color Between);
+    int BigBy, double TopShare, double BigShare, Color Buy, Color Sell, Color Between, double MinShares = 0);
 
 /// <summary>What the tape's big print is measured against, as Key Moving Averages' setting stores it.</summary>
 internal static class TapeBig
@@ -37,7 +38,8 @@ internal static class TapeCorner
 
 /// <summary>
 /// The tape on the chart (your request, 2026-11-30), from the chart stock's prints as they arrive (Symbol.NewLast), the
-/// same tape the time and sales panel shows, odd lots and all. The list: the latest prints, newest on top, time, price
+/// same tape the time and sales panel shows, less prints under 100 shares by default (your request, 2026-12-02; a
+/// setting, 0 for all), which still count toward the minute's volume. The list: the latest prints, newest on top, time, price
 /// and size, green at the ask, red at the bid, grey between, brighter outside the quote, big prints in bold. The dots:
 /// each print at its price, its trail ending at the chart's right edge, over the depth ladder (your choice, 2026-12-01,
 /// back from 5% of the chart's width in; a setting still moves it in), bigger for more shares, drifting left and
@@ -97,10 +99,13 @@ internal sealed class TapeView(Indicator owner)
             return;
 
         long now = Environment.TickCount64;
-        var side = Tape.SideOf(last.AggressorFlag == AggressorFlag.Buy, last.AggressorFlag == AggressorFlag.Sell, last.Buyer);
-        this.tape.Add(new TapePrint(now, last.Time.ToLocalTime(), last.Price, last.Size, side));
         this.minute.Add(now, last.Size);
         this.baseline.Add(now, last.Size);
+        if (!Tape.Shows(last.Size, this.look?.MinShares ?? 0))
+            return;
+
+        var side = Tape.SideOf(last.AggressorFlag == AggressorFlag.Buy, last.AggressorFlag == AggressorFlag.Sell, last.Buyer);
+        this.tape.Add(new TapePrint(now, last.Time.ToLocalTime(), last.Price, last.Size, side));
         Interlocked.Exchange(ref this.lastPrintMs, now);
         this.dirty = true;
     }
@@ -169,7 +174,8 @@ internal sealed class TapeView(Indicator owner)
             }
 
             this.LogOnce($"{stock.Name} {settings.List} {settings.Dots} {by}",
-                () => $"Tape on chart {stock.Name}: list {(settings.List ? $"{settings.Rows} rows" : "off")}, dots {(settings.Dots ? $"{settings.FadeMs / 1000.0:0.#} s" : "off")}, big at {big:#,0} shares (" + (by switch
+                () => $"Tape on chart {stock.Name}: list {(settings.List ? $"{settings.Rows} rows" : "off")}, dots {(settings.Dots ? $"{settings.FadeMs / 1000.0:0.#} s" : "off")}, " +
+                      $"{(settings.MinShares > 0 ? $"prints under {settings.MinShares:#,0} shares left out" : "every print")}, big at {big:#,0} shares (" + (by switch
                 {
                     "stock" => $"the stock's top {settings.TopShare * 100:0.##}% of its {this.baseline.Count:#,0} round-lot prints in the last 30 min",
                     "minute" => $"{settings.BigShare:0.##} x the last minute's {minuteShares:#,0}"

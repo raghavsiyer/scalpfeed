@@ -133,8 +133,10 @@ public sealed class KeyMovingAverages : Indicator
     })]
     public int MacdVCrossovers = MacdVOneMinute;
 
-    [InputParameter("Show dynamic VPOC (intraday charts)", 98)]
-    public bool ShowVpoc = true;
+    // Off by default (your request, 2026-12-02), its value area with it. A new name, so a workspace that saved it on
+    // doesn't keep it.
+    [InputParameter("Dynamic VPOC (intraday charts)", 98)]
+    public bool ShowVpoc = false;
 
     [InputParameter("VPOC starts over", 99, variants: new object[]
     {
@@ -230,6 +232,17 @@ public sealed class KeyMovingAverages : Indicator
     // asks coloured on one scale. Only while that stock's Market Depth is open: it never asks for depth itself.
     [InputParameter("Depth ladder (while this stock's Market Depth is open)", 130)]
     public bool ShowDepthLadder = true;
+
+    // On 10-second and 1-minute charts only by default (your request, 2026-12-02), with its readouts and LULD bands.
+    [InputParameter("Depth ladder shows on", 129, variants: new object[]
+    {
+        "10-second and 1-minute charts", DepthLadderOnFastCharts,
+        "Every chart", DepthLadderOnEveryChart,
+    })]
+    public int DepthLadderCharts = DepthLadderOnFastCharts;
+
+    private const int DepthLadderOnFastCharts = 0;
+    private const int DepthLadderOnEveryChart = 1;
 
     // The stock's usual book by default (your choice, 2026-12-01: "there doesn't need to be a full, just a baseline"):
     // a level the size of the book's median now at a set length (your choice the same day, over the usual average of the
@@ -375,11 +388,15 @@ public sealed class KeyMovingAverages : Indicator
     [InputParameter("Tape: prints as dots at their price", 163)]
     public bool ShowTapeDots = true;
 
-    [InputParameter("Tape dots fade over (seconds)", 164, 1, 60, 0.5, 1)]
-    public double TapeFadeSeconds = 5;
+    // 2 seconds (your request, 2026-12-02: "make the dots go away faster", from 5). A new name, so a workspace that saved
+    // the 5 doesn't keep it.
+    [InputParameter("Tape dots fade out over (seconds)", 164, 1, 60, 0.5, 1)]
+    public double TapeFadeSeconds = 2;
 
-    [InputParameter("Tape dots trail width (pixels)", 165, 0, 600, 5, 0)]
-    public int TapeTrailWidth = 80;
+    // 30 pixels (your request, 2026-12-02: "dont want the dots to go so far out", from 80). A new name, so a workspace
+    // that saved the 80 doesn't keep it.
+    [InputParameter("Tape dots drift left up to (pixels)", 165, 0, 600, 5, 0)]
+    public int TapeTrailWidth = 30;
 
     // The very right edge, over the depth ladder (your choice, 2026-12-01, back from 5% in). A new name, so a workspace
     // that saved the 5% doesn't keep it.
@@ -420,6 +437,11 @@ public sealed class KeyMovingAverages : Indicator
     [InputParameter("Tape big print: the stock's top (% of its prints)", 172, 0.1, 50, 0.1, 1)]
     public double TapeBigTopPercent = 1;
 
+    // No odd lots on the chart's tape list or dots (your request, 2026-12-02); 0 shows every print again.
+    [InputParameter("Tape hides prints under (shares, 0 = show all)", 173, 0, 100000, 1, 0)]
+    public int TapeMinShares = 100;
+
+    // Webull's green and red, as the Quantower theme uses (your choice, 2026-12-02).
     [InputParameter("Tape buy colour (at or above the ask)", 167)]
     public Color TapeBuy = Color.FromArgb(0, 189, 139);
 
@@ -457,6 +479,7 @@ public sealed class KeyMovingAverages : Indicator
     private TapeView tapeView;
     private ZoomGuard zoomGuard;
     private bool showTape;
+    private bool showDepthLadder;
     private Indicator macdVBuiltIn;
     private bool showMacdV;
 
@@ -618,7 +641,10 @@ public sealed class KeyMovingAverages : Indicator
                 this.FixedRangeBox));
         }
 
-        if (this.ShowDepthLadder)
+        var chartPeriod = (this.HistoricalData?.Aggregation as HistoryAggregationTime)?.Period;
+        bool fastChart = chartPeriod is { } p && ((p.BasePeriod == BasePeriod.Second && p.PeriodMultiplier == 10) || p == Period.MIN1);
+        this.showDepthLadder = this.ShowDepthLadder && (this.DepthLadderCharts == DepthLadderOnEveryChart || fastChart);
+        if (this.showDepthLadder)
         {
             this.depthLadder ??= new DepthLadderView(this);
             this.depthLadder.Start(this.Symbol, new DepthLadderLook(
@@ -664,14 +690,15 @@ public sealed class KeyMovingAverages : Indicator
                 this.ShowTapeDots,
                 (long)(Math.Max(1, this.TapeFadeSeconds) * 1000),
                 Math.Max(0, this.TapeTrailWidth),
-                this.ShowDepthLadder ? Math.Max(20, this.DepthLadderWidth) : 0,
+                this.showDepthLadder ? Math.Max(20, this.DepthLadderWidth) : 0,
                 Math.Clamp(this.TapeDotsGapPercent, 0, 90),
                 this.TapeBigBy,
                 Math.Clamp(this.TapeBigTopPercent, 0.1, 50) / 100,
                 Math.Max(0.01, this.TapeBigShare),
                 this.TapeBuy,
                 this.TapeSell,
-                this.TapeBetween));
+                this.TapeBetween,
+                Math.Max(0, this.TapeMinShares)));
             shown.Add("tape");
         }
 
@@ -696,7 +723,7 @@ public sealed class KeyMovingAverages : Indicator
             this.macdV.Paint(args, this.CurrentChart, this.HistoricalData, this.Symbol?.Name, ChartScale.Converter(this));
         if (this.ShowRollingCandle)
             this.rollingCandle?.Paint(args);
-        if (this.ShowDepthLadder)
+        if (this.showDepthLadder)
             this.depthLadder?.Paint(args);
         if (this.showTape)
             this.tapeView?.Paint(args);

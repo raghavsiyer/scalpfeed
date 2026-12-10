@@ -2674,6 +2674,9 @@ void RunTape()
     Check(Tape.TrailX(500, 80, 0, 5_000) == 500 && Tape.TrailX(500, 80, 2_500, 5_000) == 460 && Tape.TrailX(500, 80, 5_000, 5_000) == 420,
         "a dot drifts left across its trail as it fades");
     Check(Tape.IsBig(1_000, 1_000) && !Tape.IsBig(999, 1_000) && !Tape.IsBig(5_000, double.NaN), "big at the threshold or more; nothing is big without one");
+    Check(!Tape.Shows(99, 100) && !Tape.Shows(1, 100) && Tape.Shows(100, 100) && Tape.Shows(150, 100) && Tape.Shows(5_000, 100),
+        "the chart's tape leaves out prints under 100 shares (your request, 2026-12-02) and keeps 100 and up, mixed lots too");
+    Check(Tape.Shows(1, 0) && Tape.Shows(99, 0) && Tape.Shows(1, double.NaN), "set to 0 it shows every print");
 
     // The stock's baseline (PrintBaseline): its round-lot prints of the last 30 minutes, and the size at the top share.
     var baseline = new PrintBaseline();
